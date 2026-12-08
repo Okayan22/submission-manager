@@ -18,8 +18,9 @@ class AssignmentController extends ChangeNotifier {
   AssignmentController({
     required NotificationService notifications,
     required SupabaseClient? supabase,
-  }) : _notifications = notifications,
-       _supabase = supabase;
+  }) : this._(notifications, supabase);
+
+  AssignmentController._(this._notifications, this._supabase);
 
   static const _guestUserKey = 'guest';
   static const _notificationPreferenceKey = 'noko.notifications.enabled';
