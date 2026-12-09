@@ -5,9 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/assignment.dart';
 import '../services/assignment_controller.dart';
-import '../widgets/account_sheet.dart';
 import '../widgets/assignment_card.dart';
 import '../widgets/assignment_form_dialog.dart';
+import '../widgets/rest_sync_settings_dialog.dart';
 import '../widgets/submission_history_dialog.dart';
 
 enum _ListMode { pending, completed }
@@ -89,21 +89,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             _listHeader(context),
                             const SizedBox(height: 16),
                             _assignmentList(context),
-                            const SizedBox(height: 24),
-                            Center(
-                              child: Text(
-                                widget.controller.isSignedIn
-                                    ? 'この課題はログイン中のアカウントと同期されます'
-                                    : '課題はこの端末に保存されます',
-                                style: const TextStyle(
-                                  color: Color(0xff8491a5),
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ),
                           ],
                         ),
                       ),
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      sidePadding,
+                      0,
+                      sidePadding,
+                      10,
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: _syncStatus(),
                     ),
                   ),
                 ],
@@ -114,6 +114,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _syncStatus() => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(
+        widget.controller.isSyncing
+            ? Icons.sync
+            : widget.controller.hasRestSyncConfigured
+            ? widget.controller.syncMessage == '同期済み'
+                  ? Icons.cloud_done_outlined
+                  : Icons.cloud_off_outlined
+            : Icons.phone_iphone_outlined,
+        size: 14,
+        color: const Color(0xff8491a5),
+      ),
+      const SizedBox(width: 6),
+      Text(
+        widget.controller.syncMessage,
+        style: const TextStyle(color: Color(0xff8491a5), fontSize: 11),
+      ),
+    ],
+  );
 
   Widget _topBar(BuildContext context) {
     final today = DateFormat('M月d日（E）', 'ja_JP').format(DateTime.now());
@@ -155,31 +177,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
         Tooltip(
-          message: widget.controller.syncMessage,
+          message: '同期（更新）: ${widget.controller.syncMessage}',
           child: IconButton(
-            onPressed: widget.controller.isSignedIn
-                ? () => unawaited(widget.controller.syncNow())
-                : null,
-            icon: Icon(
-              widget.controller.isSyncing
-                  ? Icons.sync
-                  : Icons.cloud_done_outlined,
-              color: widget.controller.isSignedIn
-                  ? const Color(0xff3265d4)
-                  : const Color(0xffaab7cc),
-            ),
+            onPressed: widget.controller.isSyncing
+                ? null
+                : () => unawaited(widget.controller.syncNow()),
+            icon: widget.controller.isSyncing
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync, color: Color(0xff3265d4)),
           ),
         ),
-        const SizedBox(width: 5),
-        OutlinedButton.icon(
-          onPressed: () => showAccountSheet(context, widget.controller),
-          icon: const Icon(Icons.person_outline, size: 17),
-          label: Text(MediaQuery.sizeOf(context).width > 520 ? 'アカウント' : '同期'),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: const Color(0xff344767),
-            side: const BorderSide(color: Color(0xffd8e3f1)),
-            backgroundColor: Colors.white.withValues(alpha: .7),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        Tooltip(
+          message: '自宅サーバー設定',
+          child: IconButton(
+            onPressed: () =>
+                showRestSyncSettingsDialog(context, widget.controller),
+            icon: const Icon(Icons.settings_outlined, color: Color(0xff526680)),
           ),
         ),
       ],

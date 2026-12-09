@@ -10,11 +10,10 @@
 - 締切までの残り時間と「1日前・5時間前・1時間前」のドット表示
 - 端末内への保存
 - OSのローカル通知予約
-- Google／Appleログイン、Supabase同期の接続コード
-- 同じアカウントにGoogleとAppleの両方を連携する画面
-- Supabase用テーブルと行単位のアクセス制御SQL
+- Tailscale経由の自宅サーバーREST同期（サーバーURL・任意のAPIキー）
+- サーバー未設定・オフラインでも使える端末内保存
 
-ログイン情報がまだない状態でも、課題リストは端末内モードで使えます。Supabaseのプロジェクトを作ると、サインイン後に端末内の課題をクラウドへ同期します。
+アカウント登録はありません。設定画面に自宅サーバーのHTTP URLを入れると同期を開始します。URLを空欄にすれば、通信をせず端末内保存だけで使えます。
 
 ## 初めて動かすとき
 
@@ -41,7 +40,7 @@ flutter doctor -v
 
 ### 3. Xcodeのセットアップ
 
-このMacにはCommand Line Toolsはありますが、iOS／iPadOS／macOSアプリのビルドに必要な完全版Xcodeはまだありません。
+このMacにはiOS／iPadOS／macOSのビルドに使うXcodeが入っています。新しいMacで準備する場合は、次の手順を行います。
 
 1. Mac App StoreからXcodeをインストールします。
 2. Xcodeを一度開き、追加コンポーネントのセットアップを完了します。
@@ -85,49 +84,49 @@ Chromeで見た目を確認するには、プロジェクトのフォルダで�
 flutter run -d web-server --web-hostname 127.0.0.1 --web-port 7357
 ```
 
-ターミナルに表示された `http://127.0.0.1:7357` をChromeで開きます。コードを保存すると画面が更新されます。ターミナルで `r` を押すと画面を再読み込みできます。終了するときは `q` を押します。ブラウザー版は画面確認用で、OSの予約通知はAndroid／iOSシミュレーターや実機で確認してください。
+ターミナルに表示された `http://127.0.0.1:7357` をChromeで開きます。コードを保存すると画面が更新されます。ターミナルで `r` を押すと画面を再読み込みできます。終了するときは `q` を押します。ブラウザー版は画面確認用のため、REST同期とOSの予約通知はAndroid／iOSなどのネイティブアプリで確認してください。
 
-## Supabaseでログインと同期を有効にする
+## 自宅サーバーREST同期
 
-### 1. プロジェクトとデータベース
+### アプリから接続する
 
-1. Supabaseでプロジェクトを作ります。
-2. Supabase DashboardのSQL Editorを開き、[`supabase/schema.sql`](supabase/schema.sql) の内容を実行します。
-   すでに以前の版のテーブルがある場合も、このSQLをもう一度実行して提出日時の列を追加してください。
-3. `Project Settings`からProject URLとPublishable keyを取得します。`service_role`キーはアプリに入れないでください。
-4. `supabase/app_config.example.json` を `supabase/app_config.local.json` にコピーし、URLとPublishable keyを書きます。`app_config.local.json` はGitの対象外です。
+1. 自宅サーバーと使う端末の両方でTailscaleを起動します。
+2. Paceの右上にある歯車ボタンから「自宅サーバーと同期」を開きます。
+3. サーバーのTailscale IPとポートを入力します。例: `http://100.64.0.1:8000`。
+4. サーバーがAPIキーを確認する設定なら、そのキーを入力します。空欄なら`X-API-Key`ヘッダーを送りません。
+5. 保存するとアプリ起動時にGETで取得します。右上の同期ボタンを押すと、いつでもサーバーから再取得できます。
 
-```sh
-flutter run -d macos --dart-define-from-file=supabase/app_config.local.json
+URLを空欄にすると、ネットワーク通信をせず端末内に保存します。追加・編集・削除・提出済みの変更は、まず端末に保存してからバックグラウンドで送ります。サーバー停止中やTailscale未接続でもアプリを使えます。通信に失敗した変更は次回の同期で送信されます。
+
+GETが成功すると、サーバーの課題一覧で端末の一覧を置き換えます。初めてURLを設定する場合も、必要な課題をサーバー側に用意してから同期してください。
+
+### サーバー側API
+
+サーバーはHTTP/1.1で次のAPIを実装します。URLの末尾に`/tasks`を付けてください。
+
+| メソッド | パス | 動作 |
+| --- | --- | --- |
+| `GET` | `/tasks` | 課題のJSON配列を返す |
+| `POST` | `/tasks` | 課題のJSON配列でサーバーの一覧全体を置き換える |
+
+POSTのContent-Typeは`application/json`です。APIキーを使う場合は`X-API-Key`ヘッダーで送ります。配列の各項目は次の形式です。日時はUTCのISO 8601形式です。
+
+```json
+[
+  {
+    "id": "uuid-string",
+    "title": "レポート提出",
+    "subject": "生物",
+    "deadline": "2026-12-15T14:59:00.000Z",
+    "is_completed": false,
+    "updated_at": "2026-12-09T02:00:00.000Z"
+  }
+]
 ```
 
-Publishable keyはクライアントアプリ用です。課題データを守るのはDBのRow Level Security（RLS）なので、RLSポリシーを無効にしないでください。
+### HTTP接続について
 
-### 2. Googleログイン
-
-1. Google Cloud ConsoleでOAuthクライアントを作ります。
-2. Supabase DashboardのAuthentication → Providers → Googleにクライアント情報を登録します。
-3. Google側の承認済みリダイレクトURIには、Supabaseが表示するコールバックURLを登録します。通常は `https://<project-ref>.supabase.co/auth/v1/callback` です。
-4. SupabaseのURL Configurationに `pace://login-callback/` を許可リダイレクトとして追加します。
-
-### 3. Appleログイン
-
-1. Apple DeveloperでSign in with Appleを有効にしたApp IDとServices IDを準備します。
-2. Supabase DashboardのAuthentication → Providers → AppleにTeam ID、Services ID、署名キーを登録します。
-3. Apple側のReturn URLにはSupabaseが表示するコールバックURLを登録します。
-4. SupabaseのURL Configurationに `pace://login-callback/` を許可リダイレクトとして追加します。
-
-Apple OAuthの署名キーを使う場合は、Supabaseの案内に従って定期的に更新してください。GoogleとAppleでメールアドレスが異なるアカウントも同じ課題にアクセスさせたい場合は、SupabaseのAuthentication設定で手動Identity Linkingを有効にします。この機能はSupabaseでBeta扱いです。
-
-### 4. 各OSのログイン戻り先
-
-アプリのログイン戻り先は `pace://login-callback/` です。Android、iOS、macOSのURL schemeはプロジェクトに設定済みです。Windowsのデバッグ用URL登録スクリプトは `windows/register_pace_protocol.ps1` です。Windowsアプリを一度ビルドしてから、WindowsのPowerShellでプロジェクトのルートから実行します。
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\register_pace_protocol.ps1 -ExePath ".\build\windows\x64\runner\Debug\pace.exe"
-```
-
-このスクリプトは現在のWindowsユーザーのレジストリに `pace://` の登録を作ります。登録解除は `-Unregister` を付けて実行します。一般配布ではMSIXのプロトコル登録を使う形に切り替えます。OSごとのOAuth設定はSupabase公式ガイドを確認してください。
+この個人用構成ではTailscale内のHTTPを使います。アプリのAPIキーと課題データは通信経路上で暗号化されないため、サーバーはTailscaleネットワーク内だけから接続できるようにしてください。iOS／macOSではHTTP接続を許可するATS設定、Androidではクリアテキスト通信の設定を有効にしています。
 
 ## 通知について
 
@@ -142,8 +141,8 @@ powershell -ExecutionPolicy Bypass -File .\windows\register_pace_protocol.ps1 -E
 - 右上のグラフアイコンから提出記録を開けます。提出済み課題の件数、締切前の平均提出時間、提出遅れ、教科別件数、直近6か月の提出数を確認できます。
 - 提出済みタブの「…」から保存上限（25・50・100・300件、またはすべて保存）を設定できます。上限を超えると、提出日時が古い記録から削除されます。
 - 同じメニューの「提出済みを一括削除」で、保存中の提出済み記録をまとめて削除できます。削除した記録はグラフにも表示されません。
-- 平均時間は締切に間に合った課題だけで計算します。今回の更新より前の提出記録は、保存されている最終更新日時を提出日時として扱います。
-- ログイン中は保存上限もアカウントに同期されます。Supabaseを利用中なら、`supabase/schema.sql` を再実行して提出日時列とユーザー設定テーブルを追加してください。
+- 平均時間は締切に間に合った課題だけで計算します。REST APIの項目には提出操作の日時がないため、別端末へ取得した提出済み課題は`updated_at`を提出日時の目安として扱います。
+- 保存上限はこの端末に保存されます。
 
 ## Windows版を作るとき
 
@@ -158,10 +157,10 @@ lib/
   main.dart                         起動と全体テーマ
   models/assignment.dart             課題データ
   screens/home_screen.dart           一覧画面
-  services/assignment_controller.dart 保存・同期・認証
+  services/assignment_controller.dart 保存・REST同期
   services/notification_service.dart 端末通知
-  widgets/                           課題カード、入力画面、アカウント画面
-supabase/schema.sql                 課題テーブルとRLS
+  services/rest_client_io.dart       標準HTTPクライアント
+  widgets/                           課題カード、入力画面、同期設定
 ```
 
 ## 公式ドキュメント
@@ -170,7 +169,4 @@ supabase/schema.sql                 課題テーブルとRLS
 - [Android開発のセットアップ](https://docs.flutter.dev/platform-integration/android/setup)
 - [iOS／macOS開発のセットアップ](https://docs.flutter.dev/platform-integration/apple)
 - [Windows開発のセットアップ](https://docs.flutter.dev/platform-integration/windows/setup)
-- [Supabase Flutter quickstart](https://supabase.com/docs/guides/getting-started/quickstarts/flutter)
-- [Supabase Googleログイン](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
-- [Supabase Appleログイン](https://supabase.com/docs/guides/auth/social-sign-in/auth-apple)
-- [Supabase Identity Linking](https://supabase.com/docs/guides/auth/auth-identity-linking)
+- [Dart HttpClient](https://api.dart.dev/dart-io/HttpClient-class.html)

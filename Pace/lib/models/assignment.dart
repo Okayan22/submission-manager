@@ -3,7 +3,7 @@ import 'dart:math';
 /// A single piece of work and its due date.
 ///
 /// Times are kept as local [DateTime] values in the app and converted to UTC
-/// only when they are written to the cloud database.
+/// when they are sent to the REST server.
 class Assignment {
   const Assignment({
     required this.id,
@@ -62,9 +62,13 @@ class Assignment {
     'updated_at': updatedAt.toUtc().toIso8601String(),
   };
 
-  Map<String, Object?> toDatabaseJson(String userId) => {
-    ...toLocalJson(),
-    'user_id': userId,
+  Map<String, Object?> toRestJson() => {
+    'id': id,
+    'title': title,
+    'subject': course,
+    'deadline': dueAt.toUtc().toIso8601String(),
+    'is_completed': completed,
+    'updated_at': updatedAt.toUtc().toIso8601String(),
   };
 
   factory Assignment.fromJson(Map<String, dynamic> json) {
@@ -84,6 +88,27 @@ class Assignment {
       completed: completed,
       completedAt: completed ? completedAt ?? updated : null,
       deleted: (json['is_deleted'] as bool?) ?? false,
+      updatedAt: updated,
+    );
+  }
+
+  factory Assignment.fromRestJson(
+    Map<String, dynamic> json, {
+    Assignment? previous,
+  }) {
+    final due = DateTime.parse(json['deadline'] as String).toLocal();
+    final updated = DateTime.parse(json['updated_at'] as String).toLocal();
+    final completed = json['is_completed'] as bool? ?? false;
+    return Assignment(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      course: json['subject'] as String? ?? '',
+      dueAt: due,
+      completed: completed,
+      // The API schema has no completed_at. Preserve a known local value when
+      // possible; otherwise the server's update time is the best available.
+      completedAt: completed ? previous?.completedAt ?? updated : null,
+      deleted: false,
       updatedAt: updated,
     );
   }

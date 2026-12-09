@@ -3,32 +3,25 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/assignment.dart';
-import 'app_config.dart';
 import 'notification_service.dart';
+import 'rest_client.dart';
 
-/// Holds the screen state and stores assignments on this device first.
-///
-/// When Supabase is configured and the student signs in, the same assignments
-/// are merged with the cloud copy and kept in sync. Local data stays available
-/// if the network is temporarily unavailable.
+/// Keeps Pace local-first. REST operations run in the background and never
+/// prevent the locally stored assignment list from being used.
 class AssignmentController extends ChangeNotifier {
-  AssignmentController({
-    required NotificationService notifications,
-    required SupabaseClient? supabase,
-  }) : this._(notifications, supabase);
-
-  AssignmentController._(this._notifications, this._supabase);
+  AssignmentController(this._notifications);
 
   static const _guestUserKey = 'guest';
   static const _notificationPreferenceKey = 'noko.notifications.enabled';
+  static const _serverUrlPreferenceKey = 'pace.sync.server_url';
+  static const _apiKeyPreferenceKey = 'pace.sync.api_key';
+  static const _pendingPreferenceKey = 'pace.sync.pending';
   static const int keepAllCompleted = 0;
   static const List<int> completedRetentionOptions = [25, 50, 100, 300, 0];
 
   final NotificationService _notifications;
-  final SupabaseClient? _supabase;
   final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
 
   List<Assignment> _assignments = [];
@@ -36,24 +29,24 @@ class AssignmentController extends ChangeNotifier {
   bool _waitingForNotificationSettings = false;
   int _completedRetentionLimit = keepAllCompleted;
   bool _isSyncing = false;
-  String _syncMessage = 'この端末に保存';
-  String? _userId;
-  StreamSubscription<AuthState>? _authSubscription;
-  StreamSubscription<List<Map<String, dynamic>>>? _cloudSubscription;
+  bool _hasPendingLocalSync = false;
+  String _serverUrl = '';
+  String _apiKey = '';
+  String _syncMessage = 'ローカル保存のみ';
+  Future<void> _operationQueue = Future<void>.value();
+  Future<void> _localWriteBarrier = Future<void>.value();
+  int _activeSyncJobs = 0;
+  int _localMutationVersion = 0;
+  final Map<String, int> _assignmentMutationVersions = {};
 
   List<Assignment> get assignments => List.unmodifiable(_assignments);
   bool get notificationsEnabled => _notificationsEnabled;
   int get completedRetentionLimit => _completedRetentionLimit;
   bool get isSyncing => _isSyncing;
-  bool get hasCloudSetup => _supabase != null;
-  bool get isSignedIn => _supabase?.auth.currentUser != null;
+  bool get hasRestSyncConfigured => _serverUrl.isNotEmpty;
+  String get serverUrl => _serverUrl;
+  String get apiKey => _apiKey;
   String get syncMessage => _syncMessage;
-  String? get accountEmail => _supabase?.auth.currentUser?.email;
-  Set<String> get linkedProviders =>
-      _supabase?.auth.currentUser?.identities
-          ?.map((identity) => identity.provider)
-          .toSet() ??
-      const <String>{};
 
   List<Assignment> get pendingAssignments =>
       _assignments
@@ -74,27 +67,61 @@ class AssignmentController extends ChangeNotifier {
   Future<void> initialize() async {
     _notificationsEnabled =
         await _preferences.getBool(_notificationPreferenceKey) ?? false;
-    _userId = _supabase?.auth.currentUser?.id;
+    _serverUrl = await _preferences.getString(_serverUrlPreferenceKey) ?? '';
+    _apiKey = await _preferences.getString(_apiKeyPreferenceKey) ?? '';
+    _hasPendingLocalSync =
+        await _preferences.getBool(_pendingPreferenceKey) ?? false;
     _completedRetentionLimit =
-        await _preferences.getInt(_retentionKey(_userId)) ?? keepAllCompleted;
-    _assignments = await _readCache(_cacheKey(_userId));
-
-    _authSubscription = _supabase?.auth.onAuthStateChange.listen((state) {
-      unawaited(_changeAccount(state.session?.user.id));
-    });
-
-    if (_userId != null) {
-      unawaited(_loadRemoteRetentionLimit(_userId!));
-      // Show the cached list immediately; network sync continues in the
-      // background so an unavailable connection cannot delay the first screen.
-      unawaited(syncNow());
-    } else if (_supabase != null) {
-      _syncMessage = 'ログインすると同期';
-    }
+        await _preferences.getInt(_retentionKey(null)) ?? keepAllCompleted;
+    _assignments = await _loadAndMigrateLocalAssignments();
+    _syncMessage = _serverUrl.isEmpty
+        ? 'ローカル保存のみ'
+        : _hasPendingLocalSync
+        ? 'オフライン（未同期）'
+        : '同期中…';
 
     await refreshNotificationPermission();
     await _scheduleAll();
     notifyListeners();
+
+    // Do not delay the first screen while Tailscale or the server is starting.
+    if (_serverUrl.isNotEmpty) unawaited(syncNow());
+  }
+
+  Future<void> saveServerSettings({
+    required String serverUrl,
+    required String apiKey,
+  }) async {
+    final trimmedUrl = serverUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (trimmedUrl.isNotEmpty) {
+      final uri = Uri.tryParse(trimmedUrl);
+      if (uri == null ||
+          uri.scheme != 'http' ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment) {
+        throw const FormatException(
+          'サーバーURLは http://100.64.0.1:8000 の形式で入力してください。',
+        );
+      }
+    }
+
+    _serverUrl = trimmedUrl;
+    _apiKey = apiKey.trim();
+    await _preferences.setString(_serverUrlPreferenceKey, _serverUrl);
+    if (_apiKey.isEmpty) {
+      await _preferences.remove(_apiKeyPreferenceKey);
+    } else {
+      await _preferences.setString(_apiKeyPreferenceKey, _apiKey);
+    }
+    if (_serverUrl.isEmpty) {
+      _syncMessage = 'ローカル保存のみ';
+    } else {
+      _syncMessage = '同期中…';
+    }
+    notifyListeners();
+    if (_serverUrl.isNotEmpty) unawaited(syncNow());
   }
 
   Future<void> addAssignment({
@@ -108,7 +135,7 @@ class AssignmentController extends ChangeNotifier {
       dueAt: dueAt,
     );
     _assignments = [..._assignments, assignment];
-    await _saveMutation(assignment);
+    await _saveMutations([assignment]);
   }
 
   Future<void> editAssignment({
@@ -124,7 +151,7 @@ class AssignmentController extends ChangeNotifier {
       updatedAt: DateTime.now(),
     );
     _replace(updated);
-    await _saveMutation(updated);
+    await _saveMutations([updated]);
   }
 
   Future<void> setCompleted(Assignment assignment, bool completed) async {
@@ -141,28 +168,22 @@ class AssignmentController extends ChangeNotifier {
   }
 
   Future<void> deleteAssignment(Assignment assignment) async {
-    // Keep a tombstone so a later sync does not bring a deleted item back.
     final updated = assignment.copyWith(
       deleted: true,
       updatedAt: DateTime.now(),
     );
     _replace(updated);
-    await _saveMutation(updated);
+    await _saveMutations([updated]);
   }
 
   Future<void> setCompletedRetentionLimit(int limit) async {
     if (!completedRetentionOptions.contains(limit)) return;
     _completedRetentionLimit = limit;
     if (limit == keepAllCompleted) {
-      await _preferences.remove(_retentionKey(_userId));
+      await _preferences.remove(_retentionKey(null));
     } else {
-      await _preferences.setInt(_retentionKey(_userId), limit);
+      await _preferences.setInt(_retentionKey(null), limit);
     }
-    final userId = _userId;
-    if (userId != null && _supabase != null) {
-      unawaited(_saveRemoteRetentionLimit(userId, limit));
-    }
-
     final removed = _trimCompletedAssignments();
     if (removed.isEmpty) {
       notifyListeners();
@@ -235,205 +256,184 @@ class AssignmentController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Manual refresh and startup both GET from the server. If there are local
+  /// changes waiting to upload, POST them first so a stale GET cannot erase
+  /// offline work.
   Future<void> syncNow() async {
-    final client = _supabase;
-    final user = client?.auth.currentUser;
-    if (client == null || user == null || user.id != _userId || _isSyncing) {
+    if (_serverUrl.isEmpty) {
+      _syncMessage = 'ローカル保存のみ';
+      notifyListeners();
       return;
     }
-
-    _isSyncing = true;
+    _beginSyncActivity();
     _syncMessage = '同期中…';
     notifyListeners();
     try {
-      final response = await client
-          .from('assignments')
-          .select()
-          .eq('user_id', user.id);
-      final cloudItems = (response as List)
-          .map(
-            (row) => Assignment.fromJson(Map<String, dynamic>.from(row as Map)),
-          )
-          .toList();
-      final guestItems = await _readCache(_cacheKey(null));
-      _assignments = _merge([..._assignments, ...guestItems, ...cloudItems]);
-
-      if (_assignments.isNotEmpty) {
-        await client
-            .from('assignments')
-            .upsert(
-              _assignments
-                  .map((assignment) => assignment.toDatabaseJson(user.id))
-                  .toList(),
-              onConflict: 'id',
-            );
-      }
-      _userId = user.id;
-      await _writeCache(_cacheKey(user.id), _assignments);
-      if (guestItems.isNotEmpty) await _preferences.remove(_cacheKey(null));
-      await _scheduleAll();
-      _syncMessage = '同期済み';
-      _watchCloudChanges(user.id);
+      await _enqueue(_synchronize);
     } catch (_) {
-      // The local copy remains usable; tapping sync retries the cloud update.
-      _syncMessage = '端末に保存・同期待ち';
+      _syncMessage = 'オフライン（未同期）';
     } finally {
-      _isSyncing = false;
+      _endSyncActivity();
       notifyListeners();
     }
   }
 
-  Future<void> signInWithGoogle() => _signIn(OAuthProvider.google);
-
-  Future<void> signInWithApple() => _signIn(OAuthProvider.apple);
-
-  Future<void> linkGoogleAccount() => _linkIdentity(OAuthProvider.google);
-
-  Future<void> linkAppleAccount() => _linkIdentity(OAuthProvider.apple);
-
-  Future<void> signOut() async {
-    if (_supabase == null) return;
-    await _supabase.auth.signOut();
-  }
-
-  Future<void> _signIn(OAuthProvider provider) async {
-    final client = _supabase;
-    if (client == null) throw StateError('Supabaseの設定がまだありません。');
-    final opened = await client.auth.signInWithOAuth(
-      provider,
-      redirectTo: AppConfig.authCallbackUri,
-    );
-    if (!opened) throw StateError('ログイン画面を開けませんでした。');
-  }
-
-  Future<void> _linkIdentity(OAuthProvider provider) async {
-    final client = _supabase;
-    if (client == null || client.auth.currentUser == null) {
-      throw StateError('先にログインしてください。');
+  Future<void> _synchronize() async {
+    if (_serverUrl.isEmpty) return;
+    final serverUrl = _serverUrl;
+    final apiKey = _apiKey;
+    await _localWriteBarrier;
+    final mutationVersionAtStart = _localMutationVersion;
+    if (_hasPendingLocalSync) {
+      await _postCurrentAssignments(serverUrl: serverUrl, apiKey: apiKey);
     }
-    final opened = await client.auth.linkIdentity(
-      provider,
-      redirectTo: AppConfig.authCallbackUri,
-    );
-    if (!opened) throw StateError('アカウント連携画面を開けませんでした。');
-  }
 
-  Future<void> _changeAccount(String? nextUserId) async {
-    if (nextUserId == _userId) {
-      // Identity linking can change provider details without changing the user ID.
-      notifyListeners();
+    final response = await sendRestRequest(
+      Uri.parse('$serverUrl/tasks'),
+      method: 'GET',
+      apiKey: apiKey,
+    );
+    if (_serverUrl != serverUrl) return;
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError('GET /tasks returned ${response.statusCode}');
+    }
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) throw const FormatException('Expected a JSON array');
+    final previousById = {for (final item in _assignments) item.id: item};
+    final remoteAssignments = decoded.map((row) {
+      if (row is! Map) throw const FormatException('Invalid task row');
+      final json = Map<String, dynamic>.from(row);
+      return Assignment.fromRestJson(
+        json,
+        previous: previousById[json['id'] as String?],
+      );
+    }).toList();
+
+    // If the user changed anything while GET was in flight, preserve those
+    // newer local edits while still accepting unrelated server-side records.
+    await _localWriteBarrier;
+    if (_serverUrl != serverUrl) return;
+    final remoteById = {
+      for (final assignment in remoteAssignments) assignment.id: assignment,
+    };
+    var changedDuringGet = false;
+    for (final local in _assignments) {
+      final changedAfterStart =
+          (_assignmentMutationVersions[local.id] ?? 0) > mutationVersionAtStart;
+      if (changedAfterStart) {
+        remoteById[local.id] = local;
+        changedDuringGet = true;
+      }
+    }
+    if (changedDuringGet) {
+      _assignments = remoteById.values.toList();
+      _hasPendingLocalSync = true;
+      await _queueAssignmentCacheWrite(_assignments, persistPending: true);
+      await _scheduleAll();
+      await _postCurrentAssignments(serverUrl: serverUrl, apiKey: apiKey);
+      _syncMessage = _hasPendingLocalSync ? 'オフライン（未同期）' : '同期済み';
       return;
     }
-    await _cloudSubscription?.cancel();
-    await _writeCache(_cacheKey(_userId), _assignments);
-    final previousUserId = _userId;
-    _userId = nextUserId;
-    final nextCache = await _readCache(_cacheKey(nextUserId));
-    if (previousUserId == null && nextUserId != null) {
-      // Keep any guest assignments visible until they have reached the cloud.
-      _assignments = _merge([..._assignments, ...nextCache]);
-    } else {
-      _assignments = nextCache;
-    }
-    _syncMessage = nextUserId == null ? 'この端末に保存' : '同期中…';
-    notifyListeners();
 
-    if (nextUserId == null) {
-      _completedRetentionLimit =
-          await _preferences.getInt(_retentionKey(null)) ?? keepAllCompleted;
-    } else {
-      final accountLimit = await _preferences.getInt(_retentionKey(nextUserId));
-      final guestLimit = previousUserId == null
-          ? await _preferences.getInt(_retentionKey(null))
-          : null;
-      _completedRetentionLimit = accountLimit ?? guestLimit ?? keepAllCompleted;
-      if (accountLimit == null && guestLimit != null) {
-        if (guestLimit == keepAllCompleted) {
-          await _preferences.remove(_retentionKey(nextUserId));
-        } else {
-          await _preferences.setInt(_retentionKey(nextUserId), guestLimit);
-        }
-      }
-      await _loadRemoteRetentionLimit(nextUserId);
-      await syncNow();
-      _watchCloudChanges(nextUserId);
-    }
-  }
-
-  void _watchCloudChanges(String userId) {
-    final client = _supabase;
-    if (client == null || _userId != userId) return;
-    unawaited(_cloudSubscription?.cancel());
-    _cloudSubscription = client
-        .from('assignments')
-        .stream(primaryKey: ['id'])
-        .eq('user_id', userId)
-        .listen(
-          (rows) {
-            unawaited(_applyCloudRows(userId, rows));
-          },
-          onError: (_) {
-            _syncMessage = '端末に保存・同期待ち';
-            notifyListeners();
-          },
-        );
-  }
-
-  Future<void> _applyCloudRows(
-    String userId,
-    List<Map<String, dynamic>> rows,
-  ) async {
-    if (_userId != userId) return;
-    final cloudItems = rows.map(Assignment.fromJson).toList();
-    _assignments = _merge([..._assignments, ...cloudItems]);
-    await _writeCache(_cacheKey(userId), _assignments);
+    _assignments = remoteAssignments;
+    await _queueAssignmentCacheWrite(_assignments);
     await _scheduleAll();
-    _syncMessage = '同期済み';
-    notifyListeners();
+    _syncMessage = _hasPendingLocalSync ? 'オフライン（未同期）' : '同期済み';
   }
 
-  Future<void> _saveMutation(Assignment assignment) async {
-    await _saveMutations([assignment]);
+  Future<void> _postCurrentAssignments({
+    String? serverUrl,
+    String? apiKey,
+  }) async {
+    final targetUrl = serverUrl ?? _serverUrl;
+    final targetApiKey = apiKey ?? _apiKey;
+    final versionAtStart = _localMutationVersion;
+    final payload = jsonEncode(
+      _assignments
+          .where((assignment) => !assignment.deleted)
+          .map((assignment) => assignment.toRestJson())
+          .toList(),
+    );
+    final response = await sendRestRequest(
+      Uri.parse('$targetUrl/tasks'),
+      method: 'POST',
+      body: payload,
+      apiKey: targetApiKey,
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError('POST /tasks returned ${response.statusCode}');
+    }
+    _hasPendingLocalSync = _localMutationVersion != versionAtStart;
+    await _persistPendingFlag();
+  }
+
+  Future<void> _enqueue(Future<void> Function() operation) {
+    final next = _operationQueue.then((_) => operation());
+    _operationQueue = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
   }
 
   Future<void> _saveMutations(List<Assignment> mutations) async {
-    await _writeCache(_cacheKey(_userId), _assignments);
-    notifyListeners();
-    if (_notificationsEnabled) {
-      try {
-        await _scheduleAll();
-      } catch (_) {
-        _syncMessage = '課題は保存済み・通知を確認してください';
-      }
+    _localMutationVersion++;
+    for (final mutation in mutations) {
+      _assignmentMutationVersions[mutation.id] = _localMutationVersion;
     }
-    final client = _supabase;
-    final user = client?.auth.currentUser;
-    if (client != null && user != null && user.id == _userId) {
-      _syncMessage = '同期中…';
-      unawaited(_syncMany(client, user.id, mutations));
+    final shouldSync = _serverUrl.isNotEmpty && mutations.isNotEmpty;
+    if (shouldSync) _hasPendingLocalSync = true;
+    await _queueAssignmentCacheWrite(_assignments, persistPending: shouldSync);
+    if (shouldSync) {
+      _syncMessage = 'オフライン（未同期）';
+      unawaited(_postAfterMutation());
+    } else if (_serverUrl.isEmpty) {
+      _syncMessage = 'ローカル保存のみ';
     }
+    await _scheduleAll();
     notifyListeners();
   }
 
-  Future<void> _syncMany(
-    SupabaseClient client,
-    String userId,
-    List<Assignment> assignments,
-  ) async {
-    try {
-      await client
-          .from('assignments')
-          .upsert(
-            assignments
-                .map((assignment) => assignment.toDatabaseJson(userId))
-                .toList(),
-            onConflict: 'id',
-          );
-      if (_userId == userId) _syncMessage = '同期済み';
-    } catch (_) {
-      if (_userId == userId) _syncMessage = '端末に保存・同期待ち';
-    }
+  Future<void> _postAfterMutation() async {
+    if (_serverUrl.isEmpty) return;
+    _beginSyncActivity();
+    _syncMessage = '同期中…';
     notifyListeners();
+    try {
+      await _enqueue(_postCurrentAssignments);
+      _syncMessage = _hasPendingLocalSync ? 'オフライン（未同期）' : '同期済み';
+    } catch (_) {
+      _hasPendingLocalSync = true;
+      await _persistPendingFlag();
+      _syncMessage = 'オフライン（未同期）';
+    } finally {
+      _endSyncActivity();
+      notifyListeners();
+    }
+  }
+
+  void _beginSyncActivity() {
+    _activeSyncJobs++;
+    _isSyncing = true;
+    notifyListeners();
+  }
+
+  void _endSyncActivity() {
+    _activeSyncJobs = (_activeSyncJobs - 1).clamp(0, 1 << 30);
+    _isSyncing = _activeSyncJobs > 0;
+  }
+
+  Future<void> _persistPendingFlag() async {
+    await _preferences.setBool(_pendingPreferenceKey, _hasPendingLocalSync);
+  }
+
+  Future<void> _queueAssignmentCacheWrite(
+    List<Assignment> items, {
+    bool persistPending = false,
+  }) {
+    final write = _localWriteBarrier.then((_) async {
+      await _writeCache(_cacheKey(null), items);
+      if (persistPending) await _persistPendingFlag();
+    });
+    _localWriteBarrier = write.then<void>((_) {}, onError: (Object _) {});
+    return write;
   }
 
   Future<void> _scheduleAll() async {
@@ -441,7 +441,8 @@ class AssignmentController extends ChangeNotifier {
     try {
       await _notifications.scheduleAll(_assignments);
     } catch (_) {
-      _syncMessage = '課題は保存済み・通知を確認してください';
+      // A notification scheduling problem must not affect local assignment
+      // saves or the REST sync status.
     }
   }
 
@@ -487,55 +488,44 @@ class AssignmentController extends ChangeNotifier {
   String _retentionKey(String? userId) =>
       'pace.completed.retention.${userId ?? _guestUserKey}';
 
-  Future<void> _loadRemoteRetentionLimit(String userId) async {
-    final client = _supabase;
-    if (client == null) return;
-    try {
-      final settings = await client
-          .from('user_settings')
-          .select('completed_retention_limit')
-          .eq('user_id', userId)
-          .maybeSingle();
-      if (_userId != userId) return;
-
-      if (settings == null) {
-        await _saveRemoteRetentionLimit(userId, _completedRetentionLimit);
-        return;
-      }
-      final limit = settings['completed_retention_limit'] as int?;
-      if (limit == null || !completedRetentionOptions.contains(limit)) return;
-      _completedRetentionLimit = limit;
-      if (limit == keepAllCompleted) {
-        await _preferences.remove(_retentionKey(userId));
-      } else {
-        await _preferences.setInt(_retentionKey(userId), limit);
-      }
-      final removed = _trimCompletedAssignments();
-      if (removed.isEmpty) {
-        notifyListeners();
-      } else {
-        await _saveMutations(removed);
-      }
-    } catch (_) {
-      // Keep the cached setting when the settings table is not yet available.
+  Future<List<Assignment>> _loadAndMigrateLocalAssignments() async {
+    final allKeys = await _preferences.getKeys();
+    final cacheKeys = allKeys
+        .where((key) => key.startsWith('noko.assignments.'))
+        .toList();
+    final cachedItems = <Assignment>[];
+    for (final key in cacheKeys) {
+      cachedItems.addAll(await _readCache(key));
     }
-  }
-
-  Future<void> _saveRemoteRetentionLimit(String userId, int limit) async {
-    final client = _supabase;
-    if (client == null) return;
-    try {
-      await client.from('user_settings').upsert({
-        'user_id': userId,
-        'completed_retention_limit': limit,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      }, onConflict: 'user_id');
-    } catch (_) {
-      if (_userId == userId) {
-        _syncMessage = '端末に保存・設定の同期待ち';
-        notifyListeners();
+    final merged = _merge(cachedItems);
+    if (cacheKeys.length > 1 ||
+        (cacheKeys.isNotEmpty && !cacheKeys.contains(_cacheKey(null)))) {
+      await _writeCache(_cacheKey(null), merged);
+      for (final key in cacheKeys) {
+        if (key != _cacheKey(null)) await _preferences.remove(key);
       }
     }
+
+    // Move any account-specific retention preference to the local-only key.
+    if (await _preferences.getInt(_retentionKey(null)) == null) {
+      final legacyRetentionKey = allKeys
+          .where(
+            (key) =>
+                key.startsWith('pace.completed.retention.') &&
+                key != _retentionKey(null),
+          )
+          .firstOrNull;
+      final legacyLimit = legacyRetentionKey == null
+          ? null
+          : await _preferences.getInt(legacyRetentionKey);
+      if (legacyLimit != null &&
+          completedRetentionOptions.contains(legacyLimit)) {
+        await _preferences.setInt(_retentionKey(null), legacyLimit);
+      }
+    }
+    _completedRetentionLimit =
+        await _preferences.getInt(_retentionKey(null)) ?? keepAllCompleted;
+    return merged;
   }
 
   Future<List<Assignment>> _readCache(String key) async {
@@ -558,12 +548,5 @@ class AssignmentController extends ChangeNotifier {
       key,
       jsonEncode(items.map((assignment) => assignment.toLocalJson()).toList()),
     );
-  }
-
-  @override
-  void dispose() {
-    unawaited(_authSubscription?.cancel());
-    unawaited(_cloudSubscription?.cancel());
-    super.dispose();
   }
 }

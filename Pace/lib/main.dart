@@ -1,9 +1,7 @@
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'screens/home_screen.dart';
-import 'services/app_config.dart';
 import 'services/assignment_controller.dart';
 import 'services/notification_service.dart';
 
@@ -14,19 +12,7 @@ Future<void> main() async {
   final notifications = NotificationService();
   await notifications.initialize();
 
-  SupabaseClient? supabase;
-  if (AppConfig.hasSupabaseConfig) {
-    await Supabase.initialize(
-      url: AppConfig.supabaseUrl,
-      publishableKey: AppConfig.supabasePublishableKey,
-    );
-    supabase = Supabase.instance.client;
-  }
-
-  final controller = AssignmentController(
-    notifications: notifications,
-    supabase: supabase,
-  );
+  final controller = AssignmentController(notifications);
   await controller.initialize();
   runApp(PaceApp(controller: controller));
 }
