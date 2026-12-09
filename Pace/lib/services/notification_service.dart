@@ -163,6 +163,9 @@ class NotificationService {
   }
 
   Future<void> scheduleAll(Iterable<Assignment> assignments) async {
+    // Browser notifications cannot be scheduled for a future time by this
+    // plugin. Keep deadline reminders available in native builds only.
+    if (kIsWeb) return;
     await _plugin.cancelAll();
     final now = DateTime.now();
     final pending = <_PendingReminder>[];

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/assignment.dart';
 import '../services/assignment_controller.dart';
+import '../theme/due_theme.dart';
 
 class AssignmentFormDialog extends StatefulWidget {
   const AssignmentFormDialog({
@@ -98,6 +99,7 @@ class _AssignmentFormDialogState extends State<AssignmentFormDialog> {
                   textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     hintText: '例：数学プリント P.42–50',
+                    hintStyle: TextStyle(color: DuePalette.faint),
                     counterText: '',
                   ),
                   validator: (value) => value == null || value.trim().isEmpty
@@ -112,6 +114,7 @@ class _AssignmentFormDialogState extends State<AssignmentFormDialog> {
                   textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     hintText: '例：数学 I',
+                    hintStyle: TextStyle(color: DuePalette.faint),
                     counterText: '',
                   ),
                 ),

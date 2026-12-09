@@ -95,15 +95,16 @@ class AssignmentController extends ChangeNotifier {
     final trimmedUrl = serverUrl.trim().replaceFirst(RegExp(r'/+$'), '');
     if (trimmedUrl.isNotEmpty) {
       final uri = Uri.tryParse(trimmedUrl);
+      final validScheme = kIsWeb
+          ? uri?.scheme == 'https'
+          : uri?.scheme == 'http' || uri?.scheme == 'https';
       if (uri == null ||
-          uri.scheme != 'http' ||
+          !validScheme ||
           uri.host.isEmpty ||
           uri.userInfo.isNotEmpty ||
           uri.hasQuery ||
           uri.hasFragment) {
-        throw const FormatException(
-          'サーバーURLは http://100.64.0.1:8000 の形式で入力してください。',
-        );
+        throw const FormatException('サーバーURLの形式を確認してください。');
       }
     }
 

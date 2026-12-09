@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'screens/home_screen.dart';
 import 'services/assignment_controller.dart';
 import 'services/notification_service.dart';
+import 'theme/due_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,44 +25,13 @@ class DueApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const blue = Color(0xff3265d4);
     return MaterialApp(
       title: 'Due - 提出物リスト',
       debugShowCheckedModeBanner: false,
       locale: const Locale('ja', 'JP'),
       supportedLocales: const [Locale('ja', 'JP')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: blue),
-        scaffoldBackgroundColor: const Color(0xfff5f8fd),
-        useMaterial3: true,
-        fontFamily: 'Noto Sans JP',
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xfff5f8fd),
-          foregroundColor: Color(0xff142c4f),
-          elevation: 0,
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: const Color(0xffffffff),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 13,
-          ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xffdce5f1)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xffdce5f1)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: blue, width: 1.5),
-          ),
-        ),
-      ),
+      theme: DueTheme.light,
       home: HomeScreen(controller: controller),
     );
   }

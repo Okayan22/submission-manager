@@ -84,7 +84,28 @@ Chromeで見た目を確認するには、プロジェクトのフォルダで�
 flutter run -d web-server --web-hostname 127.0.0.1 --web-port 7357
 ```
 
-ターミナルに表示された `http://127.0.0.1:7357` をChromeで開きます。コードを保存すると画面が更新されます。ターミナルで `r` を押すと画面を再読み込みできます。終了するときは `q` を押します。ブラウザー版は画面確認用のため、REST同期とOSの予約通知はAndroid／iOSなどのネイティブアプリで確認してください。
+ターミナルに表示された `http://127.0.0.1:7357` をChromeで開きます。コードを保存すると画面が更新されます。ターミナルで `r` を押すと画面を再読み込みできます。終了するときは `q` を押します。ブラウザー版は端末内保存とREST同期に対応します。締切通知の予約はネイティブアプリでのみ利用できます。
+
+### Raspberry PiにPWAを置く
+
+PWAの静的ファイルを作ります。
+
+```sh
+flutter build web --release
+```
+
+生成された `build/web/` の中身をRaspberry Piの `/var/www/due/` などにコピーします。PiではAPIサーバーを`127.0.0.1:8000`で起動し、Tailscale ServeでPWAと`/tasks`を同じHTTPSホストに割り当てます。
+
+```sh
+sudo tailscale serve --bg --set-path=/tasks 8000
+sudo tailscale serve --bg /var/www/due
+```
+
+Tailscaleの管理画面でMagicDNSとHTTPSを有効にしておきます。Serveが表示する`https://<Piの名前>.<tailnet名>.ts.net`をiPhoneのSafariで開き、共有メニューから「ホーム画面に追加」を選ぶとアプリ風に起動できます。iPhoneも同じtailnetに接続してください。
+
+Dueの同期設定には、表示されたHTTPS URLをポート番号や`/tasks`を付けずに入力します。アプリが`/tasks`を追加して既存APIへ接続します。同じHTTPSホスト内にAPIを置くため、ブラウザーのHTTP混在やCORSを避けられます。Tailscale Serveはtailnet内だけに公開し、Funnelは使いません。
+
+同期URLを空欄にした場合、課題はそのブラウザーのLocalStorageに保存され、ほかの端末とは共有されません。同期URLを設定するとPiのAPIと同期します。Web版では締切通知の予約に対応していません。
 
 ## 自宅サーバーREST同期
 
@@ -126,7 +147,7 @@ POSTのContent-Typeは`application/json`です。APIキーを使う場合は`X-A
 
 ### HTTP接続について
 
-この個人用構成ではTailscale内のHTTPを使います。アプリのAPIキーと課題データは通信経路上で暗号化されないため、サーバーはTailscaleネットワーク内だけから接続できるようにしてください。iOS／macOSではHTTP接続を許可するATS設定、Androidではクリアテキスト通信の設定を有効にしています。
+ネイティブアプリからはTailscale内のHTTP APIへ直接接続できます。PWAからはHTTPSのTailscale Serve URLを使ってください。iPhoneのPWAからHTTP APIへ直接接続するとブラウザーにブロックされるため、PWAとAPIを同じHTTPSホストで配信します。
 
 ## 通知について
 
@@ -159,7 +180,8 @@ lib/
   screens/home_screen.dart           一覧画面
   services/assignment_controller.dart 保存・REST同期
   services/notification_service.dart 端末通知
-  services/rest_client_io.dart       標準HTTPクライアント
+  services/rest_client_io.dart       ネイティブHTTPクライアント
+  services/rest_client_web.dart      ブラウザーHTTPクライアント
   widgets/                           課題カード、入力画面、同期設定
 ```
 

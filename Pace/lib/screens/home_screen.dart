@@ -1,16 +1,22 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/assignment.dart';
+import '../models/dashboard_options.dart';
 import '../services/assignment_controller.dart';
+import '../theme/due_theme.dart';
 import '../widgets/assignment_card.dart';
 import '../widgets/assignment_form_dialog.dart';
+import '../widgets/assignment_views.dart';
+import '../widgets/dashboard_controls.dart';
+import '../widgets/dashboard_summary.dart';
 import '../widgets/rest_sync_settings_dialog.dart';
 import '../widgets/submission_history_dialog.dart';
-
-enum _ListMode { pending, completed }
+import '../widgets/upcoming_timeline.dart';
 
 enum _CompletedMenuAction { retention, deleteAll }
 
@@ -24,8 +30,15 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
-  _ListMode _mode = _ListMode.pending;
+  DashboardDestination _destination = DashboardDestination.all;
+  AssignmentDisplayMode _displayMode = AssignmentDisplayMode.list;
+  AssignmentFilter _filter = AssignmentFilter.all;
+  AssignmentSort _sort = AssignmentSort.deadline;
+  DateTime _calendarMonth = DateTime(DateTime.now().year, DateTime.now().month);
+  DateTime _selectedCalendarDate = DateTime.now();
   Timer? _clock;
+
+  AssignmentController get controller => widget.controller;
 
   @override
   void initState() {
@@ -39,8 +52,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      unawaited(widget.controller.syncNow());
-      unawaited(widget.controller.refreshNotificationPermission());
+      unawaited(controller.syncNow());
+      unawaited(controller.refreshNotificationPermission());
       setState(() {});
     }
   }
@@ -53,449 +66,541 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.controller,
-      builder: (context, _) => Scaffold(
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final sidePadding = constraints.maxWidth < 620 ? 20.0 : 52.0;
-              return Column(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, constraints) {
+        final showTimeline = constraints.maxWidth >= 1280;
+
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyN):
+                _addAssignmentShortcut,
+          },
+          child: Scaffold(
+            backgroundColor: DuePalette.background,
+            body: SafeArea(
+              child: Row(
                 children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      sidePadding,
-                      18,
-                      sidePadding,
-                      0,
-                    ),
-                    child: _topBar(context),
-                  ),
                   Expanded(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1000),
-                        child: ListView(
-                          padding: EdgeInsets.fromLTRB(
-                            sidePadding,
-                            constraints.maxWidth < 620 ? 40 : 62,
-                            sidePadding,
-                            48,
+                    child: Column(
+                      children: [
+                        _TopBar(
+                          syncMessage: controller.syncMessage,
+                          isSyncing: controller.isSyncing,
+                          notificationsEnabled: controller.notificationsEnabled,
+                          showDate: constraints.maxWidth >= 780,
+                          onHistory: _openHistory,
+                          onNotifications: controller.notificationsEnabled
+                              ? _disableNotifications
+                              : _enableNotifications,
+                          onSync: () => unawaited(controller.syncNow()),
+                          onSettings: _openSettings,
+                        ),
+                        Expanded(
+                          child: _dashboardContent(
+                            constraints: constraints,
+                            showTimeline: showTimeline,
                           ),
-                          children: [
-                            _intro(context, constraints.maxWidth),
-                            const SizedBox(height: 34),
-                            _listHeader(context),
-                            const SizedBox(height: 16),
-                            _assignmentList(context),
-                          ],
+                        ),
+                        _SyncFooter(
+                          status: controller.syncMessage,
+                          isSyncing: controller.isSyncing,
+                          isConfigured: controller.hasRestSyncConfigured,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (showTimeline)
+                    SizedBox(
+                      width: 264,
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          color: DuePalette.surface,
+                          border: Border(
+                            left: BorderSide(color: DuePalette.border),
+                          ),
+                        ),
+                        child: UpcomingTimelinePanel(
+                          assignments: _activeAssignments
+                              .where((item) => !item.completed)
+                              .toList(),
+                          onAssignmentTap: _editAssignment,
                         ),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      sidePadding,
-                      0,
-                      sidePadding,
-                      10,
-                    ),
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: _syncStatus(),
-                    ),
-                  ),
                 ],
-              );
-            },
+              ),
+            ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _syncStatus() => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(
-        widget.controller.isSyncing
-            ? Icons.sync
-            : widget.controller.hasRestSyncConfigured
-            ? widget.controller.syncMessage == '同期済み'
-                  ? Icons.cloud_done_outlined
-                  : Icons.cloud_off_outlined
-            : Icons.phone_iphone_outlined,
-        size: 14,
-        color: const Color(0xff8491a5),
-      ),
-      const SizedBox(width: 6),
-      Text(
-        widget.controller.syncMessage,
-        style: const TextStyle(color: Color(0xff8491a5), fontSize: 11),
-      ),
-    ],
+        );
+      },
+    ),
   );
 
-  Widget _topBar(BuildContext context) {
-    final today = DateFormat('M月d日（E）', 'ja_JP').format(DateTime.now());
-    return Row(
-      children: [
-        const _Brand(),
-        const Spacer(),
-        if (MediaQuery.sizeOf(context).width > 520) ...[
-          Text(
-            today,
-            style: const TextStyle(color: Color(0xff66758d), fontSize: 12),
+  Widget _dashboardContent({
+    required BoxConstraints constraints,
+    required bool showTimeline,
+  }) {
+    final assignments = _visibleAssignments;
+    final all = _activeAssignments;
+    final selectedDay = assignments
+        .where((item) => isSameCalendarDay(item.dueAt, _selectedCalendarDate))
+        .toList();
+
+    return CustomScrollView(
+      key: const PageStorageKey('due-dashboard-scroll'),
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(
+            constraints.maxWidth < 600 ? 16 : 25,
+            22,
+            constraints.maxWidth < 600 ? 16 : 25,
+            12,
           ),
-          const SizedBox(width: 14),
-        ],
-        Tooltip(
-          message: '提出の記録',
-          child: IconButton(
-            onPressed: () =>
-                showSubmissionHistoryDialog(context, widget.controller),
-            icon: const Icon(Icons.insights_outlined, color: Color(0xff526680)),
-          ),
-        ),
-        Tooltip(
-          message: widget.controller.notificationsEnabled
-              ? '締切通知をオフにする'
-              : '締切通知を有効にする',
-          child: IconButton(
-            onPressed: widget.controller.notificationsEnabled
-                ? _disableNotifications
-                : _enableNotifications,
-            icon: Icon(
-              widget.controller.notificationsEnabled
-                  ? Icons.notifications_active_outlined
-                  : Icons.notifications_none,
-              color: widget.controller.notificationsEnabled
-                  ? const Color(0xff3265d4)
-                  : const Color(0xff8491a5),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _DashboardHeading(
+                  destination: _destination,
+                  onAdd: _addAssignment,
+                  completedMenu: _destination == DashboardDestination.completed
+                      ? _completedMenu()
+                      : null,
+                ),
+                const SizedBox(height: 18),
+                DashboardSummary(
+                  pendingCount: controller.pendingAssignments.length,
+                  dueWithinDayCount: _dueWithinDayCount,
+                  weeklyDeadlineCount: _weeklyDeadlineCount,
+                  completedThisMonthCount: _completedThisMonthCount,
+                  completionPercent: _completionPercent,
+                ),
+                const SizedBox(height: 18),
+                DashboardControls(
+                  displayMode: _displayMode,
+                  filter: _filter,
+                  sort: _sort,
+                  onDisplayModeChanged: (mode) => setState(() {
+                    _displayMode = mode;
+                    if (mode == AssignmentDisplayMode.calendar) {
+                      _destination = DashboardDestination.calendar;
+                    } else if (_destination == DashboardDestination.calendar) {
+                      _destination = DashboardDestination.all;
+                    }
+                  }),
+                  onFilterChanged: (value) => setState(() => _filter = value),
+                  onSortChanged: (value) => setState(() => _sort = value),
+                ),
+              ],
             ),
           ),
         ),
-        Tooltip(
-          message: '同期（更新）: ${widget.controller.syncMessage}',
-          child: IconButton(
-            onPressed: widget.controller.isSyncing
-                ? null
-                : () => unawaited(widget.controller.syncNow()),
-            icon: widget.controller.isSyncing
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.sync, color: Color(0xff3265d4)),
-          ),
+        ..._assignmentSlivers(
+          context: context,
+          assignments: assignments,
+          selectedDay: selectedDay,
         ),
-        Tooltip(
-          message: '自宅サーバー設定',
-          child: IconButton(
-            onPressed: () =>
-                showRestSyncSettingsDialog(context, widget.controller),
-            icon: const Icon(Icons.settings_outlined, color: Color(0xff526680)),
+        if (!showTimeline && _displayMode != AssignmentDisplayMode.timeline)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+            sliver: SliverToBoxAdapter(
+              child: UpcomingTimelinePanel(
+                assignments: all.where((item) => !item.completed).toList(),
+                onAssignmentTap: _editAssignment,
+                compact: true,
+              ),
+            ),
           ),
-        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 18)),
       ],
     );
   }
 
-  Future<void> _enableNotifications() async {
-    final enabled = await widget.controller.enableNotifications();
-    if (!mounted) return;
-    if (enabled) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('締切通知を有効にしました。')));
-      return;
-    }
-
-    await _showNotificationPermissionDialog();
-  }
-
-  Future<void> _showNotificationPermissionDialog() async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        icon: const Icon(
-          Icons.notifications_off_outlined,
-          color: Color(0xff3265d4),
+  List<Widget> _assignmentSlivers({
+    required BuildContext context,
+    required List<Assignment> assignments,
+    required List<Assignment> selectedDay,
+  }) {
+    final padding = MediaQuery.sizeOf(context).width < 600 ? 16.0 : 25.0;
+    if (_displayMode == AssignmentDisplayMode.calendar) {
+      return [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(padding, 0, padding, 0),
+          sliver: SliverToBoxAdapter(
+            child: CalendarBrowser(
+              month: _calendarMonth,
+              selectedDate: _selectedCalendarDate,
+              assignments: assignments,
+              onMonthChanged: (month) => setState(() => _calendarMonth = month),
+              onDateSelected: (date) => setState(() {
+                _selectedCalendarDate = date;
+                _calendarMonth = DateTime(date.year, date.month);
+              }),
+            ),
+          ),
         ),
-        title: const Text('通知を許可してください'),
-        content: const Text('通知がオフになっています。設定で通知を許可すると、提出期限の前にお知らせします。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('あとで'),
-          ),
-          FilledButton.icon(
-            onPressed: () async {
-              Navigator.of(dialogContext).pop();
-              final opened = await widget.controller.openNotificationSettings();
-              if (!opened && mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('端末の設定からDueの通知をオンにしてください。')),
-                );
-              }
-            },
-            icon: const Icon(Icons.settings_outlined),
-            label: const Text('設定を開く'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _disableNotifications() async {
-    await widget.controller.disableNotifications();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('締切通知をオフにしました。')));
-  }
-
-  Widget _intro(BuildContext context, double screenWidth) {
-    final compact = screenWidth < 640;
-    final copy = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _SmallDot(color: Color(0xff6ea2f5), size: 7),
-            SizedBox(width: 9),
-            Text(
-              'YOUR ASSIGNMENTS',
-              style: TextStyle(
-                color: Color(0xff3265d4),
-                fontSize: 11,
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(padding, 17, padding, 8),
+          sliver: SliverToBoxAdapter(
+            child: Text(
+              '${DateFormat('M月d日（E）', 'ja_JP').format(_selectedCalendarDate)}の課題',
+              style: const TextStyle(
+                color: DuePalette.text,
+                fontSize: 13,
                 fontWeight: FontWeight.w700,
-                letterSpacing: 1.7,
               ),
             ),
-          ],
-        ),
-        const SizedBox(height: 15),
-        Text(
-          '締切に、余裕を。',
-          style: TextStyle(
-            fontSize: compact ? 31 : 42,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -1.8,
-            color: const Color(0xff142c4f),
           ),
         ),
-        const SizedBox(height: 8),
-        const Text(
-          '課題と締切をまとめて、次の一歩を軽く。',
-          style: TextStyle(color: Color(0xff66758d), fontSize: 13, height: 1.7),
+        ..._listSlivers(
+          selectedDay,
+          horizontalPadding: padding,
+          emptyTitle: 'この日に締切の課題はありません',
+          emptyDetail: '別の日を選ぶと、その日の提出予定を確認できます。',
         ),
-      ],
-    );
-
-    final addButton = FilledButton.icon(
-      onPressed: () => _openForm(context),
-      icon: const Icon(Icons.add, size: 18),
-      label: const Text('課題を追加'),
-      style: FilledButton.styleFrom(
-        backgroundColor: const Color(0xff1e4db7),
-        foregroundColor: Colors.white,
-        minimumSize: const Size(140, 46),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
-      ),
-    );
-
-    if (compact) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [copy, const SizedBox(height: 20), addButton],
-      );
+      ];
     }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Expanded(child: copy),
-        const SizedBox(width: 24),
-        addButton,
-      ],
-    );
-  }
 
-  Widget _listHeader(BuildContext context) {
-    final pendingCount = widget.controller.pendingAssignments.length;
-    final completedCount = widget.controller.completedAssignments.length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            _TabLabel(
-              label: '提出待ち',
-              count: pendingCount,
-              selected: _mode == _ListMode.pending,
-              onTap: () => setState(() => _mode = _ListMode.pending),
-            ),
-            const SizedBox(width: 22),
-            _TabLabel(
-              label: '提出済み',
-              count: completedCount,
-              selected: _mode == _ListMode.completed,
-              onTap: () => setState(() => _mode = _ListMode.completed),
-            ),
-            if (_mode == _ListMode.completed) ...[
-              const Spacer(),
-              PopupMenuButton<_CompletedMenuAction>(
-                tooltip: '提出済み課題の操作',
-                icon: const Icon(Icons.more_horiz, color: Color(0xff526680)),
-                onSelected: (action) {
-                  switch (action) {
-                    case _CompletedMenuAction.retention:
-                      unawaited(_showRetentionDialog(context));
-                      break;
-                    case _CompletedMenuAction.deleteAll:
-                      unawaited(_confirmDeleteAllCompleted(context));
-                      break;
-                  }
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    value: _CompletedMenuAction.retention,
-                    child: Text('保存件数を設定'),
-                  ),
-                  PopupMenuItem(
-                    value: _CompletedMenuAction.deleteAll,
-                    enabled: completedCount > 0,
-                    child: const Text('提出済みを一括削除'),
-                  ),
-                ],
+    if (_displayMode == AssignmentDisplayMode.kanban) {
+      if (assignments.isEmpty) {
+        return _emptySlivers(assignments, padding);
+      }
+      return [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(padding, 0, padding, 8),
+          sliver: SliverToBoxAdapter(
+            child: KanbanBoard(
+              assignments: assignments,
+              onEdit: _editAssignment,
+              onComplete: (assignment) => unawaited(
+                controller.setCompleted(assignment, !assignment.completed),
               ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (_mode == _ListMode.pending)
-          const Wrap(
-            spacing: 11,
-            runSpacing: 7,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _LegendDot(color: Color(0xff91b6f7), text: '1日前'),
-              _LegendDot(color: Color(0xff4e7dd2), text: '5時間前'),
-              _LegendDot(color: Color(0xff234a8a), text: '1時間前'),
-            ],
-          )
-        else
-          Text(
-            widget.controller.completedRetentionLimit ==
-                    AssignmentController.keepAllCompleted
-                ? '保存上限なし'
-                : '最新${widget.controller.completedRetentionLimit}件を保存',
-            style: const TextStyle(color: Color(0xff8796ad), fontSize: 10),
-          ),
-        const SizedBox(height: 14),
-        const Divider(height: 1, color: Color(0xffdce5f1)),
-      ],
-    );
-  }
-
-  Widget _assignmentList(BuildContext context) {
-    final isPending = _mode == _ListMode.pending;
-    final items = isPending
-        ? widget.controller.pendingAssignments
-        : widget.controller.completedAssignments;
-    if (items.isEmpty) return _emptyState(isPending);
-    return Column(
-      children: [
-        for (final assignment in items) ...[
-          AssignmentCard(
-            assignment: assignment,
-            onEdit: () => _openForm(context, assignment: assignment),
-            onComplete: () => unawaited(
-              widget.controller.setCompleted(assignment, !assignment.completed),
+              onDelete: (assignment) => unawaited(_confirmDelete(assignment)),
             ),
-            onDelete: () => _confirmDelete(context, assignment),
           ),
-          const SizedBox(height: 12),
-        ],
-      ],
+        ),
+      ];
+    }
+
+    if (assignments.isEmpty) return _emptySlivers(assignments, padding);
+    return _listSlivers(
+      assignments,
+      horizontalPadding: padding,
+      showDateHeaders: _displayMode == AssignmentDisplayMode.timeline,
     );
   }
 
-  Widget _emptyState(bool isPending) {
-    return Container(
-      constraints: const BoxConstraints(minHeight: 280),
-      alignment: Alignment.center,
-      padding: const EdgeInsets.all(28),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: .55),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xffdce5f1)),
+  List<Widget> _emptySlivers(List<Assignment> assignments, double padding) => [
+    SliverPadding(
+      padding: EdgeInsets.fromLTRB(padding, 0, padding, 0),
+      sliver: SliverToBoxAdapter(
+        child: _EmptyAssignments(
+          title: _emptyTitle(assignments),
+          detail: _emptyDetail(assignments),
+          canReset: _hasActiveFilters,
+          onReset: _resetFilters,
+        ),
       ),
-      child: Column(
+    ),
+  ];
+
+  List<Widget> _listSlivers(
+    List<Assignment> assignments, {
+    required double horizontalPadding,
+    String? emptyTitle,
+    String? emptyDetail,
+    bool showDateHeaders = false,
+  }) {
+    if (assignments.isEmpty) {
+      return [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(
+            horizontalPadding,
+            0,
+            horizontalPadding,
+            0,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: _EmptyAssignments(
+              title: emptyTitle ?? _emptyTitle(assignments),
+              detail: emptyDetail ?? _emptyDetail(assignments),
+              canReset: _hasActiveFilters,
+              onReset: _resetFilters,
+            ),
+          ),
+        ),
+      ];
+    }
+    return [
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(
+          horizontalPadding,
+          0,
+          horizontalPadding,
+          0,
+        ),
+        sliver: SliverList(
+          delegate: SliverChildBuilderDelegate(
+            (context, index) {
+              final assignment = assignments[index];
+              final beginsDay =
+                  showDateHeaders &&
+                  (index == 0 ||
+                      !isSameCalendarDay(
+                        assignment.dueAt,
+                        assignments[index - 1].dueAt,
+                      ));
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 9),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (beginsDay)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(3, 8, 0, 8),
+                        child: Text(
+                          DateFormat(
+                            'M月d日（E）',
+                            'ja_JP',
+                          ).format(assignment.dueAt),
+                          style: const TextStyle(
+                            color: DuePalette.muted,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    AssignmentCard(
+                      assignment: assignment,
+                      onEdit: () => _editAssignment(assignment),
+                      onComplete: () => unawaited(
+                        controller.setCompleted(
+                          assignment,
+                          !assignment.completed,
+                        ),
+                      ),
+                      onDelete: () => unawaited(_confirmDelete(assignment)),
+                    ),
+                  ],
+                ),
+              );
+            },
+            childCount: assignments.length,
+            addAutomaticKeepAlives: false,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  Widget _completedMenu() => PopupMenuButton<_CompletedMenuAction>(
+    tooltip: '完了済みの操作',
+    onSelected: (action) {
+      switch (action) {
+        case _CompletedMenuAction.retention:
+          unawaited(_showRetentionDialog());
+          break;
+        case _CompletedMenuAction.deleteAll:
+          unawaited(_confirmDeleteAllCompleted());
+          break;
+      }
+    },
+    itemBuilder: (context) => [
+      const PopupMenuItem(
+        value: _CompletedMenuAction.retention,
+        child: Text('保存件数を設定'),
+      ),
+      PopupMenuItem(
+        value: _CompletedMenuAction.deleteAll,
+        enabled: controller.completedAssignments.isNotEmpty,
+        child: const Text('完了済みを一括削除'),
+      ),
+    ],
+    child: Container(
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: DuePalette.surface,
+        border: Border.all(color: DuePalette.border),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: const Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 58,
-            height: 58,
-            decoration: BoxDecoration(
-              color: const Color(0xffeaf2ff),
-              borderRadius: BorderRadius.circular(19),
-            ),
-            child: Icon(
-              isPending ? Icons.grid_view_rounded : Icons.check_rounded,
-              color: const Color(0xff3265d4),
-              size: 27,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            isPending ? '提出物はまだありません' : '提出済みの課題はありません',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 7),
-          Text(
-            isPending
-                ? '課題名と提出日時を登録して、\n締切までの時間を見えるようにしましょう。'
-                : '提出した課題は、ここにまとまります。',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Color(0xff66758d),
-              fontSize: 12,
-              height: 1.7,
-            ),
-          ),
-          if (isPending) ...[
-            const SizedBox(height: 18),
-            FilledButton.icon(
-              onPressed: () => _openForm(context),
-              icon: const Icon(Icons.add, size: 17),
-              label: const Text('最初の課題を追加'),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xff1e4db7),
-                foregroundColor: Colors.white,
-              ),
-            ),
-          ],
+          Icon(Icons.more_horiz, size: 17, color: DuePalette.muted),
+          SizedBox(width: 4),
+          Text('操作', style: TextStyle(color: DuePalette.muted, fontSize: 10)),
         ],
       ),
+    ),
+  );
+
+  List<Assignment> get _activeAssignments => controller.assignments
+      .where((assignment) => !assignment.deleted)
+      .toList();
+
+  int get _urgentCount => _activeAssignments
+      .where((assignment) => !assignment.completed)
+      .where((assignment) {
+        final remaining = assignment.dueAt.difference(DateTime.now());
+        return !remaining.isNegative && remaining <= const Duration(hours: 24);
+      })
+      .length;
+
+  int get _dueWithinDayCount => _urgentCount;
+
+  int get _weeklyDeadlineCount {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final monday = today.subtract(
+      Duration(days: today.weekday - DateTime.monday),
     );
+    final nextMonday = monday.add(const Duration(days: 7));
+    return controller.pendingAssignments
+        .where(
+          (item) =>
+              !item.dueAt.isBefore(now) && item.dueAt.isBefore(nextMonday),
+        )
+        .length;
   }
 
-  Future<void> _openForm(BuildContext context, {Assignment? assignment}) async {
+  int get _completedThisMonthCount {
+    final now = DateTime.now();
+    return controller.completedAssignments.where((item) {
+      final completedAt = item.submissionRecordedAt;
+      return completedAt != null &&
+          completedAt.year == now.year &&
+          completedAt.month == now.month;
+    }).length;
+  }
+
+  int get _completionPercent {
+    final all = _activeAssignments;
+    if (all.isEmpty) return 0;
+    final completed = all.where((item) => item.completed).length;
+    return (completed * 100 / all.length).round();
+  }
+
+  bool get _hasActiveFilters => _filter != AssignmentFilter.all;
+
+  List<Assignment> get _visibleAssignments {
+    final now = DateTime.now();
+    Iterable<Assignment> items = switch (_destination) {
+      DashboardDestination.home => controller.pendingAssignments,
+      DashboardDestination.all ||
+      DashboardDestination.calendar => _activeAssignments,
+      DashboardDestination.urgent => controller.pendingAssignments.where((
+        item,
+      ) {
+        final remaining = item.dueAt.difference(now);
+        return !remaining.isNegative && remaining <= const Duration(hours: 24);
+      }),
+      DashboardDestination.completed => controller.completedAssignments,
+    };
+
+    items = switch (_filter) {
+      AssignmentFilter.all => items,
+      AssignmentFilter.pending => items.where((item) => !item.completed),
+      AssignmentFilter.dueSoon => items.where((item) {
+        final remaining = item.dueAt.difference(now);
+        return !item.completed &&
+            !remaining.isNegative &&
+            remaining <= const Duration(hours: 24);
+      }),
+      AssignmentFilter.overdue => items.where(
+        (item) => !item.completed && item.dueAt.isBefore(now),
+      ),
+      AssignmentFilter.completed => items.where((item) => item.completed),
+    };
+    final sorted = items.toList();
+    switch (_sort) {
+      case AssignmentSort.deadline:
+        sorted.sort((a, b) => a.dueAt.compareTo(b.dueAt));
+        break;
+      case AssignmentSort.priority:
+        sorted.sort((a, b) {
+          final priority = _priority(a, now).compareTo(_priority(b, now));
+          return priority != 0 ? priority : a.dueAt.compareTo(b.dueAt);
+        });
+        break;
+      case AssignmentSort.course:
+        sorted.sort((a, b) {
+          final course = a.course.toLowerCase().compareTo(
+            b.course.toLowerCase(),
+          );
+          return course != 0 ? course : a.dueAt.compareTo(b.dueAt);
+        });
+        break;
+    }
+    if (_displayMode == AssignmentDisplayMode.timeline) {
+      sorted.sort((a, b) => a.dueAt.compareTo(b.dueAt));
+    }
+    return sorted;
+  }
+
+  int _priority(Assignment assignment, DateTime now) {
+    if (assignment.completed) return 3;
+    if (assignment.dueAt.isBefore(now)) return 0;
+    if (assignment.dueAt.difference(now) <= const Duration(hours: 24)) return 1;
+    if (assignment.dueAt.difference(now) <= const Duration(days: 3)) return 2;
+    return 3;
+  }
+
+  String _emptyTitle(List<Assignment> assignments) {
+    if (assignments.isNotEmpty) return '課題が見つかりません';
+    if (_filter != AssignmentFilter.all) {
+      return '条件に合う課題がありません';
+    }
+    return switch (_destination) {
+      DashboardDestination.home || DashboardDestination.all => '課題はまだありません',
+      DashboardDestination.urgent => '締切間近の課題はありません',
+      DashboardDestination.calendar => 'この月に締切の課題はありません',
+      DashboardDestination.completed => '完了済みの課題はありません',
+    };
+  }
+
+  String _emptyDetail(List<Assignment> assignments) {
+    if (_filter != AssignmentFilter.all) {
+      return 'フィルターを変えると、別の課題が表示されます。';
+    }
+    return assignments.isEmpty &&
+            (_destination == DashboardDestination.home ||
+                _destination == DashboardDestination.all)
+        ? '右上の「課題を追加」から、提出物を登録できます。'
+        : '締切やステータスに合う課題がここに表示されます。';
+  }
+
+  void _resetFilters() {
+    setState(() {
+      _filter = AssignmentFilter.all;
+      _destination = DashboardDestination.all;
+    });
+  }
+
+  void _addAssignment() => unawaited(_openForm());
+
+  void _addAssignmentShortcut() => _addAssignment();
+
+  Future<void> _openForm({Assignment? assignment}) async {
     await showDialog<void>(
       context: context,
-      builder: (_) => AssignmentFormDialog(
-        controller: widget.controller,
-        assignment: assignment,
-      ),
+      builder: (_) =>
+          AssignmentFormDialog(controller: controller, assignment: assignment),
     );
   }
 
-  Future<void> _confirmDelete(
-    BuildContext context,
-    Assignment assignment,
-  ) async {
+  void _editAssignment(Assignment assignment) =>
+      unawaited(_openForm(assignment: assignment));
+
+  Future<void> _openSettings() =>
+      showRestSyncSettingsDialog(context, controller);
+
+  Future<void> _openHistory() =>
+      showSubmissionHistoryDialog(context, controller);
+
+  Future<void> _confirmDelete(Assignment assignment) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -513,23 +618,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (confirmed == true) {
-      await widget.controller.deleteAssignment(assignment);
-    }
+    if (confirmed == true) await controller.deleteAssignment(assignment);
   }
 
-  Future<void> _showRetentionDialog(BuildContext context) async {
-    var selected = widget.controller.completedRetentionLimit;
+  Future<void> _showRetentionDialog() async {
+    var selected = controller.completedRetentionLimit;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final count = widget.controller.completedAssignments.length;
+          final count = controller.completedAssignments.length;
           final removed = selected == AssignmentController.keepAllCompleted
               ? 0
               : (count - selected).clamp(0, count);
           return AlertDialog(
-            title: const Text('提出済みの保存件数'),
+            title: const Text('完了済みの保存件数'),
             content: SizedBox(
               width: 390,
               child: Column(
@@ -539,7 +642,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const Text(
                     '上限を超えたときは、提出した日時が古い課題から自動で削除します。',
                     style: TextStyle(
-                      color: Color(0xff66758d),
+                      color: DuePalette.muted,
                       fontSize: 12,
                       height: 1.55,
                     ),
@@ -562,8 +665,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     : Icons.radio_button_unchecked,
                                 size: 20,
                                 color: selected == limit
-                                    ? const Color(0xff3265d4)
-                                    : const Color(0xff9aa9bc),
+                                    ? DuePalette.primary
+                                    : DuePalette.faint,
                               ),
                               const SizedBox(width: 11),
                               Text(
@@ -571,7 +674,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     ? 'すべて保存'
                                     : '$limit件まで',
                                 style: const TextStyle(
-                                  color: Color(0xff344767),
+                                  color: DuePalette.text,
                                   fontSize: 13,
                                 ),
                               ),
@@ -584,7 +687,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     Text(
                       '現在$count件あるため、保存すると古い$removed件が削除されます。',
                       style: const TextStyle(
-                        color: Color(0xffa64e45),
+                        color: DuePalette.danger,
                         fontSize: 11,
                         height: 1.5,
                       ),
@@ -599,7 +702,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
               FilledButton(
                 onPressed: () async {
-                  await widget.controller.setCompletedRetentionLimit(selected);
+                  await controller.setCompletedRetentionLimit(selected);
                   if (dialogContext.mounted) Navigator.of(dialogContext).pop();
                 },
                 child: const Text('保存する'),
@@ -611,13 +714,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _confirmDeleteAllCompleted(BuildContext context) async {
-    final count = widget.controller.completedAssignments.length;
+  Future<void> _confirmDeleteAllCompleted() async {
+    final count = controller.completedAssignments.length;
     if (count == 0) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('提出済みを一括削除しますか？'),
+        title: const Text('完了済みを一括削除しますか？'),
         content: Text('保存中の$count件を削除します。提出記録のグラフや教科別集計からも外れます。'),
         actions: [
           TextButton(
@@ -632,134 +735,410 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     if (confirmed != true) return;
-    final deleted = await widget.controller.deleteAllCompletedAssignments();
-    if (!context.mounted) return;
+    final deleted = await controller.deleteAllCompletedAssignments();
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('提出済みの$deleted件を削除しました。')));
+        .showSnackBar(SnackBar(content: Text('完了済みの$deleted件を削除しました。')));
   }
-}
 
-class _Brand extends StatelessWidget {
-  const _Brand();
+  Future<void> _enableNotifications() async {
+    final enabled = await controller.enableNotifications();
+    if (!mounted) return;
+    if (enabled) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('締切通知を有効にしました。')));
+      return;
+    }
+    await _showNotificationPermissionDialog();
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 35,
-          height: 35,
-          decoration: BoxDecoration(
-            color: const Color(0xffe8f0ff),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Center(
-            child: Wrap(
-              spacing: 4,
-              runSpacing: 4,
-              children: [
-                _SmallDot(color: Color(0xff3265d4), size: 5),
-                _SmallDot(color: Color(0xffafc8f4), size: 5),
-                _SmallDot(color: Color(0xffafc8f4), size: 5),
-                _SmallDot(color: Color(0xff3265d4), size: 5),
-              ],
-            ),
-          ),
+  Future<void> _showNotificationPermissionDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(
+          Icons.notifications_off_outlined,
+          color: DuePalette.primary,
         ),
-        const SizedBox(width: 10),
-        const Text(
-          'PACE',
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 2.1,
+        title: const Text('通知を許可してください'),
+        content: const Text('通知がオフになっています。設定で通知を許可すると、提出期限の前にお知らせします。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('あとで'),
           ),
-        ),
-      ],
+          FilledButton.icon(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop();
+              final opened = await controller.openNotificationSettings();
+              if (!opened && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('端末の設定からDueの通知をオンにしてください。')),
+                );
+              }
+            },
+            icon: const Icon(Icons.settings_outlined),
+            label: const Text('設定を開く'),
+          ),
+        ],
+      ),
     );
   }
+
+  Future<void> _disableNotifications() async {
+    await controller.disableNotifications();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('締切通知をオフにしました。')));
+  }
 }
 
-class _TabLabel extends StatelessWidget {
-  const _TabLabel({
-    required this.label,
-    required this.count,
-    required this.selected,
-    required this.onTap,
+class _TopBar extends StatelessWidget {
+  const _TopBar({
+    required this.syncMessage,
+    required this.isSyncing,
+    required this.notificationsEnabled,
+    required this.showDate,
+    required this.onHistory,
+    required this.onNotifications,
+    required this.onSync,
+    required this.onSettings,
   });
 
-  final String label;
-  final int count;
-  final bool selected;
-  final VoidCallback onTap;
+  final String syncMessage;
+  final bool isSyncing;
+  final bool notificationsEnabled;
+  final bool showDate;
+  final VoidCallback onHistory;
+  final VoidCallback onNotifications;
+  final VoidCallback onSync;
+  final VoidCallback onSettings;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: selected
-                    ? const Color(0xff142c4f)
-                    : const Color(0xff8a99af),
-                fontSize: 13,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+    return Container(
+      height: 52,
+      padding: EdgeInsets.symmetric(horizontal: showDate ? 22 : 10),
+      decoration: const BoxDecoration(
+        color: DuePalette.surface,
+        border: Border(bottom: BorderSide(color: DuePalette.border)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'DUE',
+                style: TextStyle(
+                  color: DuePalette.primary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.5,
+                ),
               ),
             ),
-            const SizedBox(width: 6),
+          ),
+          if (showDate) ...[
             Text(
-              '$count',
-              style: const TextStyle(color: Color(0xff8a99af), fontSize: 11),
+              DateFormat('M月d日（E）', 'ja_JP').format(DateTime.now()),
+              style: const TextStyle(color: DuePalette.muted, fontSize: 10),
             ),
+            const SizedBox(width: 9),
           ],
-        ),
+          _UtilityIcon(
+            tooltip: '提出の記録',
+            icon: Icons.insights_outlined,
+            onPressed: onHistory,
+          ),
+          if (!kIsWeb)
+            _UtilityIcon(
+              tooltip: notificationsEnabled ? '通知をオフにする' : '通知をオンにする',
+              icon: notificationsEnabled
+                  ? Icons.notifications_active_outlined
+                  : Icons.notifications_none_outlined,
+              onPressed: onNotifications,
+              active: notificationsEnabled,
+            ),
+          Tooltip(
+            message: '同期（更新）: $syncMessage',
+            child: IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: isSyncing ? null : onSync,
+              icon: isSyncing
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync, size: 18),
+              color: DuePalette.muted,
+            ),
+          ),
+          _UtilityIcon(
+            tooltip: '自宅サーバー設定',
+            icon: Icons.settings_outlined,
+            onPressed: onSettings,
+          ),
+        ],
       ),
     );
   }
 }
 
-class _LegendDot extends StatelessWidget {
-  const _LegendDot({required this.color, required this.text});
+class _UtilityIcon extends StatelessWidget {
+  const _UtilityIcon({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.active = false,
+  });
 
-  final Color color;
-  final String text;
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+  final bool active;
 
   @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _SmallDot(color: color, size: 6),
-        const SizedBox(width: 6),
-        Text(
-          text,
-          style: const TextStyle(color: Color(0xff8492a7), fontSize: 10),
-        ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: IconButton(
+      visualDensity: VisualDensity.compact,
+      onPressed: onPressed,
+      icon: Icon(icon, size: 18),
+      color: active ? DuePalette.primary : DuePalette.muted,
+    ),
+  );
 }
 
-class _SmallDot extends StatelessWidget {
-  const _SmallDot({required this.color, required this.size});
+class _DashboardHeading extends StatelessWidget {
+  const _DashboardHeading({
+    required this.destination,
+    required this.onAdd,
+    this.completedMenu,
+  });
 
-  final Color color;
-  final double size;
+  final DashboardDestination destination;
+  final VoidCallback onAdd;
+  final Widget? completedMenu;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-    );
-  }
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact = constraints.maxWidth < 570;
+      final title = switch (destination) {
+        DashboardDestination.home ||
+        DashboardDestination.all ||
+        DashboardDestination.urgent ||
+        DashboardDestination.completed => '課題一覧',
+        DashboardDestination.calendar => 'カレンダー',
+      };
+      final addButton = _AddAssignmentButton(onPressed: onAdd);
+      final trailing = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (completedMenu != null) ...[
+            completedMenu!,
+            const SizedBox(width: 8),
+          ],
+          addButton,
+        ],
+      );
+      return compact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _HeadingText(title: title),
+                const SizedBox(height: 12),
+                Align(alignment: Alignment.centerRight, child: trailing),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: _HeadingText(title: title)),
+                trailing,
+              ],
+            );
+    },
+  );
+}
+
+class _HeadingText extends StatelessWidget {
+  const _HeadingText({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        title,
+        style: const TextStyle(
+          color: DuePalette.text,
+          fontSize: 22,
+          height: 1.2,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -.5,
+        ),
+      ),
+      const SizedBox(height: 4),
+      const Text(
+        '締切までの時間を見える化して、余裕を持って進めましょう。',
+        style: TextStyle(color: DuePalette.muted, fontSize: 10),
+      ),
+    ],
+  );
+}
+
+class _AddAssignmentButton extends StatelessWidget {
+  const _AddAssignmentButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => FilledButton(
+    onPressed: onPressed,
+    style: FilledButton.styleFrom(
+      backgroundColor: DuePalette.primary,
+      foregroundColor: Colors.white,
+      minimumSize: const Size(0, 39),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.add, size: 16),
+        const SizedBox(width: 5),
+        const Text(
+          '課題を追加',
+          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: .18),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: const Text(
+            'N',
+            style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _EmptyAssignments extends StatelessWidget {
+  const _EmptyAssignments({
+    required this.title,
+    required this.detail,
+    required this.canReset,
+    required this.onReset,
+  });
+
+  final String title;
+  final String detail;
+  final bool canReset;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(minHeight: 190),
+    width: double.infinity,
+    padding: const EdgeInsets.all(24),
+    decoration: BoxDecoration(
+      color: DuePalette.surface,
+      border: Border.all(color: DuePalette.border),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Container(
+          width: 39,
+          height: 39,
+          decoration: BoxDecoration(
+            color: DuePalette.primarySoft,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Icon(
+            Icons.inbox_outlined,
+            color: DuePalette.primary,
+            size: 20,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: DuePalette.text,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Text(
+          detail,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: DuePalette.muted, fontSize: 10),
+        ),
+        if (canReset) ...[
+          const SizedBox(height: 7),
+          TextButton(onPressed: onReset, child: const Text('条件をリセット')),
+        ],
+      ],
+    ),
+  );
+}
+
+class _SyncFooter extends StatelessWidget {
+  const _SyncFooter({
+    required this.status,
+    required this.isSyncing,
+    required this.isConfigured,
+  });
+
+  final String status;
+  final bool isSyncing;
+  final bool isConfigured;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 32,
+    padding: const EdgeInsets.symmetric(horizontal: 17),
+    decoration: const BoxDecoration(
+      color: DuePalette.surface,
+      border: Border(top: BorderSide(color: DuePalette.border)),
+    ),
+    child: Align(
+      alignment: Alignment.centerRight,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isSyncing
+                ? Icons.sync
+                : isConfigured
+                ? status == '同期済み'
+                      ? Icons.cloud_done_outlined
+                      : Icons.cloud_off_outlined
+                : Icons.phone_iphone_outlined,
+            size: 13,
+            color: DuePalette.muted,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            status,
+            style: const TextStyle(color: DuePalette.muted, fontSize: 9),
+          ),
+        ],
+      ),
+    ),
+  );
 }

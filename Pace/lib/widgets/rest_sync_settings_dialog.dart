@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../services/assignment_controller.dart';
@@ -63,22 +64,29 @@ class _RestSyncSettingsDialogState extends State<RestSyncSettingsDialog> {
                 controller: _serverController,
                 keyboardType: TextInputType.url,
                 autocorrect: false,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'サーバーURL',
-                  hintText: 'http://100.64.0.1:8000',
-                  prefixIcon: Icon(Icons.dns_outlined),
+                  hintText: kIsWeb
+                      ? 'https://<ラズパイのMagicDNS名>'
+                      : 'http://100.64.0.1:8000',
+                  prefixIcon: const Icon(Icons.dns_outlined),
                 ),
                 validator: (value) {
                   final text = value?.trim() ?? '';
                   if (text.isEmpty) return null;
                   final uri = Uri.tryParse(text);
+                  final validScheme = kIsWeb
+                      ? uri?.scheme == 'https'
+                      : uri?.scheme == 'http' || uri?.scheme == 'https';
                   if (uri == null ||
-                      uri.scheme != 'http' ||
+                      !validScheme ||
                       uri.host.isEmpty ||
                       uri.userInfo.isNotEmpty ||
                       uri.hasQuery ||
                       uri.hasFragment) {
-                    return 'http://100.64.0.1:8000 の形式で入力してください';
+                    return kIsWeb
+                        ? 'Web版ではHTTPSのURLを入力してください'
+                        : 'http:// または https:// から始まるURLを入力してください';
                   }
                   return null;
                 },

@@ -1,6 +1,7 @@
 import 'rest_response.dart';
 import 'rest_client_stub.dart'
     if (dart.library.io) 'rest_client_io.dart'
+    if (dart.library.js_interop) 'rest_client_web.dart'
     as platform;
 
 export 'rest_response.dart';
