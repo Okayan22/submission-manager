@@ -24,6 +24,8 @@ class AssignmentController extends ChangeNotifier {
 
   static const _guestUserKey = 'guest';
   static const _notificationPreferenceKey = 'noko.notifications.enabled';
+  static const int keepAllCompleted = 0;
+  static const List<int> completedRetentionOptions = [25, 50, 100, 300, 0];
 
   final NotificationService _notifications;
   final SupabaseClient? _supabase;
@@ -32,6 +34,7 @@ class AssignmentController extends ChangeNotifier {
   List<Assignment> _assignments = [];
   bool _notificationsEnabled = false;
   bool _waitingForNotificationSettings = false;
+  int _completedRetentionLimit = keepAllCompleted;
   bool _isSyncing = false;
   String _syncMessage = 'この端末に保存';
   String? _userId;
@@ -40,6 +43,7 @@ class AssignmentController extends ChangeNotifier {
 
   List<Assignment> get assignments => List.unmodifiable(_assignments);
   bool get notificationsEnabled => _notificationsEnabled;
+  int get completedRetentionLimit => _completedRetentionLimit;
   bool get isSyncing => _isSyncing;
   bool get hasCloudSetup => _supabase != null;
   bool get isSignedIn => _supabase?.auth.currentUser != null;
@@ -61,12 +65,18 @@ class AssignmentController extends ChangeNotifier {
       _assignments
           .where((assignment) => !assignment.deleted && assignment.completed)
           .toList()
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        ..sort(
+          (a, b) => (b.submissionRecordedAt ?? b.updatedAt).compareTo(
+            a.submissionRecordedAt ?? a.updatedAt,
+          ),
+        );
 
   Future<void> initialize() async {
     _notificationsEnabled =
         await _preferences.getBool(_notificationPreferenceKey) ?? false;
     _userId = _supabase?.auth.currentUser?.id;
+    _completedRetentionLimit =
+        await _preferences.getInt(_retentionKey(_userId)) ?? keepAllCompleted;
     _assignments = await _readCache(_cacheKey(_userId));
 
     _authSubscription = _supabase?.auth.onAuthStateChange.listen((state) {
@@ -74,6 +84,7 @@ class AssignmentController extends ChangeNotifier {
     });
 
     if (_userId != null) {
+      unawaited(_loadRemoteRetentionLimit(_userId!));
       // Show the cached list immediately; network sync continues in the
       // background so an unavailable connection cannot delay the first screen.
       unawaited(syncNow());
@@ -117,12 +128,16 @@ class AssignmentController extends ChangeNotifier {
   }
 
   Future<void> setCompleted(Assignment assignment, bool completed) async {
+    final now = DateTime.now();
     final updated = assignment.copyWith(
       completed: completed,
-      updatedAt: DateTime.now(),
+      completedAt: completed ? now : null,
+      clearCompletedAt: !completed,
+      updatedAt: now,
     );
     _replace(updated);
-    await _saveMutation(updated);
+    final mutations = [updated, if (completed) ..._trimCompletedAssignments()];
+    await _saveMutations(mutations);
   }
 
   Future<void> deleteAssignment(Assignment assignment) async {
@@ -133,6 +148,44 @@ class AssignmentController extends ChangeNotifier {
     );
     _replace(updated);
     await _saveMutation(updated);
+  }
+
+  Future<void> setCompletedRetentionLimit(int limit) async {
+    if (!completedRetentionOptions.contains(limit)) return;
+    _completedRetentionLimit = limit;
+    if (limit == keepAllCompleted) {
+      await _preferences.remove(_retentionKey(_userId));
+    } else {
+      await _preferences.setInt(_retentionKey(_userId), limit);
+    }
+    final userId = _userId;
+    if (userId != null && _supabase != null) {
+      unawaited(_saveRemoteRetentionLimit(userId, limit));
+    }
+
+    final removed = _trimCompletedAssignments();
+    if (removed.isEmpty) {
+      notifyListeners();
+      return;
+    }
+    await _saveMutations(removed);
+  }
+
+  Future<int> deleteAllCompletedAssignments() async {
+    final completed = completedAssignments;
+    if (completed.isEmpty) return 0;
+
+    final now = DateTime.now();
+    final deleted = [
+      for (final assignment in completed)
+        assignment.copyWith(deleted: true, updatedAt: now),
+    ];
+    final byId = {for (final assignment in deleted) assignment.id: assignment};
+    _assignments = [
+      for (final assignment in _assignments) byId[assignment.id] ?? assignment,
+    ];
+    await _saveMutations(deleted);
+    return deleted.length;
   }
 
   Future<bool> enableNotifications() async {
@@ -285,7 +338,23 @@ class AssignmentController extends ChangeNotifier {
     _syncMessage = nextUserId == null ? 'この端末に保存' : '同期中…';
     notifyListeners();
 
-    if (nextUserId != null) {
+    if (nextUserId == null) {
+      _completedRetentionLimit =
+          await _preferences.getInt(_retentionKey(null)) ?? keepAllCompleted;
+    } else {
+      final accountLimit = await _preferences.getInt(_retentionKey(nextUserId));
+      final guestLimit = previousUserId == null
+          ? await _preferences.getInt(_retentionKey(null))
+          : null;
+      _completedRetentionLimit = accountLimit ?? guestLimit ?? keepAllCompleted;
+      if (accountLimit == null && guestLimit != null) {
+        if (guestLimit == keepAllCompleted) {
+          await _preferences.remove(_retentionKey(nextUserId));
+        } else {
+          await _preferences.setInt(_retentionKey(nextUserId), guestLimit);
+        }
+      }
+      await _loadRemoteRetentionLimit(nextUserId);
       await syncNow();
       _watchCloudChanges(nextUserId);
     }
@@ -324,6 +393,10 @@ class AssignmentController extends ChangeNotifier {
   }
 
   Future<void> _saveMutation(Assignment assignment) async {
+    await _saveMutations([assignment]);
+  }
+
+  Future<void> _saveMutations(List<Assignment> mutations) async {
     await _writeCache(_cacheKey(_userId), _assignments);
     notifyListeners();
     if (_notificationsEnabled) {
@@ -337,20 +410,25 @@ class AssignmentController extends ChangeNotifier {
     final user = client?.auth.currentUser;
     if (client != null && user != null && user.id == _userId) {
       _syncMessage = '同期中…';
-      unawaited(_syncOne(client, user.id, assignment));
+      unawaited(_syncMany(client, user.id, mutations));
     }
     notifyListeners();
   }
 
-  Future<void> _syncOne(
+  Future<void> _syncMany(
     SupabaseClient client,
     String userId,
-    Assignment assignment,
+    List<Assignment> assignments,
   ) async {
     try {
       await client
           .from('assignments')
-          .upsert(assignment.toDatabaseJson(userId), onConflict: 'id');
+          .upsert(
+            assignments
+                .map((assignment) => assignment.toDatabaseJson(userId))
+                .toList(),
+            onConflict: 'id',
+          );
       if (_userId == userId) _syncMessage = '同期済み';
     } catch (_) {
       if (_userId == userId) _syncMessage = '端末に保存・同期待ち';
@@ -374,6 +452,23 @@ class AssignmentController extends ChangeNotifier {
     ];
   }
 
+  List<Assignment> _trimCompletedAssignments() {
+    final limit = _completedRetentionLimit;
+    final completed = completedAssignments;
+    if (limit == keepAllCompleted || completed.length <= limit) return [];
+
+    final now = DateTime.now();
+    final removed = [
+      for (final assignment in completed.skip(limit))
+        assignment.copyWith(deleted: true, updatedAt: now),
+    ];
+    final byId = {for (final assignment in removed) assignment.id: assignment};
+    _assignments = [
+      for (final assignment in _assignments) byId[assignment.id] ?? assignment,
+    ];
+    return removed;
+  }
+
   List<Assignment> _merge(List<Assignment> items) {
     final byId = <String, Assignment>{};
     for (final assignment in items) {
@@ -388,6 +483,60 @@ class AssignmentController extends ChangeNotifier {
 
   String _cacheKey(String? userId) =>
       'noko.assignments.${userId ?? _guestUserKey}';
+
+  String _retentionKey(String? userId) =>
+      'pace.completed.retention.${userId ?? _guestUserKey}';
+
+  Future<void> _loadRemoteRetentionLimit(String userId) async {
+    final client = _supabase;
+    if (client == null) return;
+    try {
+      final settings = await client
+          .from('user_settings')
+          .select('completed_retention_limit')
+          .eq('user_id', userId)
+          .maybeSingle();
+      if (_userId != userId) return;
+
+      if (settings == null) {
+        await _saveRemoteRetentionLimit(userId, _completedRetentionLimit);
+        return;
+      }
+      final limit = settings['completed_retention_limit'] as int?;
+      if (limit == null || !completedRetentionOptions.contains(limit)) return;
+      _completedRetentionLimit = limit;
+      if (limit == keepAllCompleted) {
+        await _preferences.remove(_retentionKey(userId));
+      } else {
+        await _preferences.setInt(_retentionKey(userId), limit);
+      }
+      final removed = _trimCompletedAssignments();
+      if (removed.isEmpty) {
+        notifyListeners();
+      } else {
+        await _saveMutations(removed);
+      }
+    } catch (_) {
+      // Keep the cached setting when the settings table is not yet available.
+    }
+  }
+
+  Future<void> _saveRemoteRetentionLimit(String userId, int limit) async {
+    final client = _supabase;
+    if (client == null) return;
+    try {
+      await client.from('user_settings').upsert({
+        'user_id': userId,
+        'completed_retention_limit': limit,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, onConflict: 'user_id');
+    } catch (_) {
+      if (_userId == userId) {
+        _syncMessage = '端末に保存・設定の同期待ち';
+        notifyListeners();
+      }
+    }
+  }
 
   Future<List<Assignment>> _readCache(String key) async {
     final saved = await _preferences.getString(key);

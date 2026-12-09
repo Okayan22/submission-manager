@@ -11,6 +11,7 @@ class Assignment {
     required this.course,
     required this.dueAt,
     required this.completed,
+    this.completedAt,
     required this.deleted,
     required this.updatedAt,
   });
@@ -20,14 +21,21 @@ class Assignment {
   final String course;
   final DateTime dueAt;
   final bool completed;
+  final DateTime? completedAt;
   final bool deleted;
   final DateTime updatedAt;
+
+  /// Uses the last update as a best-effort time for older completed records.
+  DateTime? get submissionRecordedAt =>
+      completed ? completedAt ?? updatedAt : null;
 
   Assignment copyWith({
     String? title,
     String? course,
     DateTime? dueAt,
     bool? completed,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
     bool? deleted,
     DateTime? updatedAt,
   }) {
@@ -37,6 +45,7 @@ class Assignment {
       course: course ?? this.course,
       dueAt: dueAt ?? this.dueAt,
       completed: completed ?? this.completed,
+      completedAt: clearCompletedAt ? null : completedAt ?? this.completedAt,
       deleted: deleted ?? this.deleted,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -48,6 +57,7 @@ class Assignment {
     'course': course,
     'due_at': dueAt.toUtc().toIso8601String(),
     'completed': completed,
+    'completed_at': completedAt?.toUtc().toIso8601String(),
     'is_deleted': deleted,
     'updated_at': updatedAt.toUtc().toIso8601String(),
   };
@@ -62,12 +72,17 @@ class Assignment {
     final updated = json['updated_at'] == null
         ? due
         : DateTime.parse(json['updated_at'] as String).toLocal();
+    final completed = (json['completed'] as bool?) ?? false;
+    final completedAt = json['completed_at'] == null
+        ? null
+        : DateTime.parse(json['completed_at'] as String).toLocal();
     return Assignment(
       id: json['id'] as String,
       title: json['title'] as String,
       course: (json['course'] as String?) ?? '',
       dueAt: due,
-      completed: (json['completed'] as bool?) ?? false,
+      completed: completed,
+      completedAt: completed ? completedAt ?? updated : null,
       deleted: (json['is_deleted'] as bool?) ?? false,
       updatedAt: updated,
     );
@@ -85,6 +100,7 @@ class Assignment {
       course: course.trim(),
       dueAt: dueAt,
       completed: false,
+      completedAt: null,
       deleted: false,
       updatedAt: now,
     );

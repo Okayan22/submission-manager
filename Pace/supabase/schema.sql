@@ -6,9 +6,40 @@ create table if not exists public.assignments (
   course text not null default '',
   due_at timestamptz not null,
   completed boolean not null default false,
+  completed_at timestamptz,
   is_deleted boolean not null default false,
   updated_at timestamptz not null default now()
 );
+
+-- Also upgrades existing installations when this schema is run again.
+alter table public.assignments
+  add column if not exists completed_at timestamptz;
+
+create table if not exists public.user_settings (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  completed_retention_limit integer not null default 0
+    check (completed_retention_limit in (0, 25, 50, 100, 300)),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_settings enable row level security;
+grant select, insert, update on public.user_settings to authenticated;
+
+drop policy if exists "read own settings" on public.user_settings;
+create policy "read own settings"
+  on public.user_settings for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "insert own settings" on public.user_settings;
+create policy "insert own settings"
+  on public.user_settings for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "update own settings" on public.user_settings;
+create policy "update own settings"
+  on public.user_settings for update to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create index if not exists assignments_user_due_idx
   on public.assignments (user_id, due_at)

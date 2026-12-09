@@ -8,8 +8,11 @@ import '../services/assignment_controller.dart';
 import '../widgets/account_sheet.dart';
 import '../widgets/assignment_card.dart';
 import '../widgets/assignment_form_dialog.dart';
+import '../widgets/submission_history_dialog.dart';
 
 enum _ListMode { pending, completed }
+
+enum _CompletedMenuAction { retention, deleteAll }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({required this.controller, super.key});
@@ -83,7 +86,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           children: [
                             _intro(context, constraints.maxWidth),
                             const SizedBox(height: 34),
-                            _listHeader(),
+                            _listHeader(context),
                             const SizedBox(height: 16),
                             _assignmentList(context),
                             const SizedBox(height: 24),
@@ -125,6 +128,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           const SizedBox(width: 14),
         ],
+        Tooltip(
+          message: '提出の記録',
+          child: IconButton(
+            onPressed: () =>
+                showSubmissionHistoryDialog(context, widget.controller),
+            icon: const Icon(Icons.insights_outlined, color: Color(0xff526680)),
+          ),
+        ),
         Tooltip(
           message: widget.controller.notificationsEnabled
               ? '締切通知をオフにする'
@@ -294,7 +305,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _listHeader() {
+  Widget _listHeader(BuildContext context) {
     final pendingCount = widget.controller.pendingAssignments.length;
     final completedCount = widget.controller.completedAssignments.length;
     return Column(
@@ -315,19 +326,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               selected: _mode == _ListMode.completed,
               onTap: () => setState(() => _mode = _ListMode.completed),
             ),
+            if (_mode == _ListMode.completed) ...[
+              const Spacer(),
+              PopupMenuButton<_CompletedMenuAction>(
+                tooltip: '提出済み課題の操作',
+                icon: const Icon(Icons.more_horiz, color: Color(0xff526680)),
+                onSelected: (action) {
+                  switch (action) {
+                    case _CompletedMenuAction.retention:
+                      unawaited(_showRetentionDialog(context));
+                      break;
+                    case _CompletedMenuAction.deleteAll:
+                      unawaited(_confirmDeleteAllCompleted(context));
+                      break;
+                  }
+                },
+                itemBuilder: (context) => [
+                  const PopupMenuItem(
+                    value: _CompletedMenuAction.retention,
+                    child: Text('保存件数を設定'),
+                  ),
+                  PopupMenuItem(
+                    value: _CompletedMenuAction.deleteAll,
+                    enabled: completedCount > 0,
+                    child: const Text('提出済みを一括削除'),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
-        const SizedBox(height: 15),
-        const Wrap(
-          spacing: 11,
-          runSpacing: 7,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            _LegendDot(color: Color(0xff91b6f7), text: '1日前'),
-            _LegendDot(color: Color(0xff4e7dd2), text: '5時間前'),
-            _LegendDot(color: Color(0xff234a8a), text: '1時間前'),
-          ],
-        ),
+        const SizedBox(height: 12),
+        if (_mode == _ListMode.pending)
+          const Wrap(
+            spacing: 11,
+            runSpacing: 7,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _LegendDot(color: Color(0xff91b6f7), text: '1日前'),
+              _LegendDot(color: Color(0xff4e7dd2), text: '5時間前'),
+              _LegendDot(color: Color(0xff234a8a), text: '1時間前'),
+            ],
+          )
+        else
+          Text(
+            widget.controller.completedRetentionLimit ==
+                    AssignmentController.keepAllCompleted
+                ? '保存上限なし'
+                : '最新${widget.controller.completedRetentionLimit}件を保存',
+            style: const TextStyle(color: Color(0xff8796ad), fontSize: 10),
+          ),
         const SizedBox(height: 14),
         const Divider(height: 1, color: Color(0xffdce5f1)),
       ],
@@ -451,6 +499,126 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (confirmed == true) {
       await widget.controller.deleteAssignment(assignment);
     }
+  }
+
+  Future<void> _showRetentionDialog(BuildContext context) async {
+    var selected = widget.controller.completedRetentionLimit;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final count = widget.controller.completedAssignments.length;
+          final removed = selected == AssignmentController.keepAllCompleted
+              ? 0
+              : (count - selected).clamp(0, count);
+          return AlertDialog(
+            title: const Text('提出済みの保存件数'),
+            content: SizedBox(
+              width: 390,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '上限を超えたときは、提出した日時が古い課題から自動で削除します。',
+                    style: TextStyle(
+                      color: Color(0xff66758d),
+                      fontSize: 12,
+                      height: 1.55,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  for (final limit
+                      in AssignmentController.completedRetentionOptions)
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(9),
+                        onTap: () => setDialogState(() => selected = limit),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          child: Row(
+                            children: [
+                              Icon(
+                                selected == limit
+                                    ? Icons.radio_button_checked
+                                    : Icons.radio_button_unchecked,
+                                size: 20,
+                                color: selected == limit
+                                    ? const Color(0xff3265d4)
+                                    : const Color(0xff9aa9bc),
+                              ),
+                              const SizedBox(width: 11),
+                              Text(
+                                limit == AssignmentController.keepAllCompleted
+                                    ? 'すべて保存'
+                                    : '$limit件まで',
+                                style: const TextStyle(
+                                  color: Color(0xff344767),
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (removed > 0)
+                    Text(
+                      '現在$count件あるため、保存すると古い$removed件が削除されます。',
+                      style: const TextStyle(
+                        color: Color(0xffa64e45),
+                        fontSize: 11,
+                        height: 1.5,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('キャンセル'),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  await widget.controller.setCompletedRetentionLimit(selected);
+                  if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+                },
+                child: const Text('保存する'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteAllCompleted(BuildContext context) async {
+    final count = widget.controller.completedAssignments.length;
+    if (count == 0) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('提出済みを一括削除しますか？'),
+        content: Text('保存中の$count件を削除します。提出記録のグラフや教科別集計からも外れます。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('一括削除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final deleted = await widget.controller.deleteAllCompletedAssignments();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('提出済みの$deleted件を削除しました。')));
   }
 }
 
