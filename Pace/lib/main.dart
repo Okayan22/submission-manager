@@ -14,11 +14,11 @@ Future<void> main() async {
 
   final controller = AssignmentController(notifications);
   await controller.initialize();
-  runApp(PaceApp(controller: controller));
+  runApp(DueApp(controller: controller));
 }
 
-class PaceApp extends StatelessWidget {
-  const PaceApp({required this.controller, super.key});
+class DueApp extends StatelessWidget {
+  const DueApp({required this.controller, super.key});
 
   final AssignmentController controller;
 
@@ -26,7 +26,7 @@ class PaceApp extends StatelessWidget {
   Widget build(BuildContext context) {
     const blue = Color(0xff3265d4);
     return MaterialApp(
-      title: 'Pace - 提出物リスト',
+      title: 'Due - 提出物リスト',
       debugShowCheckedModeBanner: false,
       locale: const Locale('ja', 'JP'),
       supportedLocales: const [Locale('ja', 'JP')],

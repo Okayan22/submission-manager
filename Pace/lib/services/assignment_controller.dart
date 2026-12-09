@@ -8,7 +8,7 @@ import '../models/assignment.dart';
 import 'notification_service.dart';
 import 'rest_client.dart';
 
-/// Keeps Pace local-first. REST operations run in the background and never
+/// Keeps Due local-first. REST operations run in the background and never
 /// prevent the locally stored assignment list from being used.
 class AssignmentController extends ChangeNotifier {
   AssignmentController(this._notifications);

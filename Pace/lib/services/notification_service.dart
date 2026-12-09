@@ -46,7 +46,7 @@ class NotificationService {
         requestSoundPermission: false,
       ),
       windows: WindowsInitializationSettings(
-        appName: 'Pace',
+        appName: 'Due',
         appUserModelId: 'dev.noko.noko',
         guid: 'b6caa15d-a0f1-4fe4-90dc-2b7b094f7650',
       ),

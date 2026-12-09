@@ -236,7 +236,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final opened = await widget.controller.openNotificationSettings();
               if (!opened && mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('端末の設定からPaceの通知をオンにしてください。')),
+                  const SnackBar(content: Text('端末の設定からDueの通知をオンにしてください。')),
                 );
               }
             },

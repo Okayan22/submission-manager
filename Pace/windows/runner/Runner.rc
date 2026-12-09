@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "Pace" "\0"
-            VALUE "FileDescription", "Pace" "\0"
+            VALUE "CompanyName", "Due" "\0"
+            VALUE "FileDescription", "Due" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "Pace" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 Pace. All rights reserved." "\0"
-            VALUE "OriginalFilename", "pace.exe" "\0"
-            VALUE "ProductName", "Pace" "\0"
+            VALUE "InternalName", "Due" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Due. All rights reserved." "\0"
+            VALUE "OriginalFilename", "due.exe" "\0"
+            VALUE "ProductName", "Due" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
