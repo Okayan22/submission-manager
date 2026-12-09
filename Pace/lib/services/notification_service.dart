@@ -55,6 +55,15 @@ class NotificationService {
   }
 
   Future<bool> requestPermission() async {
+    if (kIsWeb) {
+      return await _plugin
+              .resolvePlatformSpecificImplementation<
+                WebFlutterLocalNotificationsPlugin
+              >()
+              ?.requestNotificationsPermission() ??
+          false;
+    }
+
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
         return await _plugin
@@ -80,6 +89,74 @@ class NotificationService {
       case TargetPlatform.windows:
         // Windows permissions are controlled in Windows notification settings.
         return true;
+      default:
+        return false;
+    }
+  }
+
+  /// Returns null when the current platform does not expose notification
+  /// permission status through this plugin.
+  Future<bool?> areNotificationsEnabled() async {
+    if (kIsWeb) {
+      final webPlugin = _plugin
+          .resolvePlatformSpecificImplementation<
+            WebFlutterLocalNotificationsPlugin
+          >();
+      return webPlugin?.permissionStatus == WebNotificationPermission.granted;
+    }
+
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        return await _plugin
+            .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >()
+            ?.areNotificationsEnabled();
+      case TargetPlatform.iOS:
+        return (await _plugin
+                .resolvePlatformSpecificImplementation<
+                  IOSFlutterLocalNotificationsPlugin
+                >()
+                ?.checkPermissions())
+            ?.isEnabled;
+      case TargetPlatform.macOS:
+        return (await _plugin
+                .resolvePlatformSpecificImplementation<
+                  MacOSFlutterLocalNotificationsPlugin
+                >()
+                ?.checkPermissions())
+            ?.isEnabled;
+      default:
+        return null;
+    }
+  }
+
+  /// Opens the app-specific notification settings on supported platforms.
+  Future<bool> openNotificationSettings() async {
+    if (kIsWeb) return false;
+
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        return await _plugin
+                .resolvePlatformSpecificImplementation<
+                  AndroidFlutterLocalNotificationsPlugin
+                >()
+                ?.openAppNotificationSettings() ??
+            false;
+      case TargetPlatform.iOS:
+        return await _plugin
+                .resolvePlatformSpecificImplementation<
+                  IOSFlutterLocalNotificationsPlugin
+                >()
+                ?.openAppNotificationSettings() ??
+            false;
+      case TargetPlatform.macOS:
+        return await _plugin
+                .resolvePlatformSpecificImplementation<
+                  MacOSFlutterLocalNotificationsPlugin
+                >()
+                ?.openAppNotificationSettings() ??
+            false;
       default:
         return false;
     }

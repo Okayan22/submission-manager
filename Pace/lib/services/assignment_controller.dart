@@ -31,6 +31,7 @@ class AssignmentController extends ChangeNotifier {
 
   List<Assignment> _assignments = [];
   bool _notificationsEnabled = false;
+  bool _waitingForNotificationSettings = false;
   bool _isSyncing = false;
   String _syncMessage = 'この端末に保存';
   String? _userId;
@@ -80,6 +81,7 @@ class AssignmentController extends ChangeNotifier {
       _syncMessage = 'ログインすると同期';
     }
 
+    await refreshNotificationPermission();
     await _scheduleAll();
     notifyListeners();
   }
@@ -144,6 +146,33 @@ class AssignmentController extends ChangeNotifier {
     }
     notifyListeners();
     return granted;
+  }
+
+  Future<bool> openNotificationSettings() async {
+    _waitingForNotificationSettings = true;
+    final opened = await _notifications.openNotificationSettings();
+    if (!opened) _waitingForNotificationSettings = false;
+    return opened;
+  }
+
+  Future<void> refreshNotificationPermission() async {
+    final permissionGranted = await _notifications.areNotificationsEnabled();
+    if (permissionGranted == null) return;
+
+    final shouldEnable =
+        permissionGranted &&
+        (_notificationsEnabled || _waitingForNotificationSettings);
+    _waitingForNotificationSettings = false;
+    if (shouldEnable == _notificationsEnabled) return;
+
+    _notificationsEnabled = shouldEnable;
+    await _preferences.setBool(_notificationPreferenceKey, shouldEnable);
+    if (shouldEnable) {
+      await _scheduleAll();
+    } else {
+      await _notifications.cancelAll();
+    }
+    notifyListeners();
   }
 
   Future<void> disableNotifications() async {

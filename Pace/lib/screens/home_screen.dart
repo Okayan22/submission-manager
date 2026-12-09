@@ -37,6 +37,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(widget.controller.syncNow());
+      unawaited(widget.controller.refreshNotificationPermission());
       setState(() {});
     }
   }
@@ -177,11 +178,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _enableNotifications() async {
     final enabled = await widget.controller.enableNotifications();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          enabled ? '締切通知を有効にしました。' : '通知が許可されていません。端末の設定を確認してください。',
+    if (enabled) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('締切通知を有効にしました。')));
+      return;
+    }
+
+    await _showNotificationPermissionDialog();
+  }
+
+  Future<void> _showNotificationPermissionDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(
+          Icons.notifications_off_outlined,
+          color: Color(0xff3265d4),
         ),
+        title: const Text('通知を許可してください'),
+        content: const Text('通知がオフになっています。設定で通知を許可すると、提出期限の前にお知らせします。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('あとで'),
+          ),
+          FilledButton.icon(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop();
+              final opened = await widget.controller.openNotificationSettings();
+              if (!opened && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('端末の設定からPaceの通知をオンにしてください。')),
+                );
+              }
+            },
+            icon: const Icon(Icons.settings_outlined),
+            label: const Text('設定を開く'),
+          ),
+        ],
       ),
     );
   }
